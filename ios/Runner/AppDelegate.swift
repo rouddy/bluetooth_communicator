@@ -1,6 +1,7 @@
 import Flutter
 import CoreBluetooth
 import UIKit
+import UserNotifications
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
@@ -148,7 +149,7 @@ final class MainQueueScheduler: EngineScheduler {
 /// (the iOS side of docs/protocol.md): one link per connected peripheral whose
 /// characteristic we subscribed to (we're central), and one per central subscribed to
 /// our service (we're peripheral). Everything runs on the main queue.
-final class IOSBleBackgroundManager: NSObject, FlutterStreamHandler, EngineHost {
+final class IOSBleBackgroundManager: NSObject, FlutterStreamHandler, EngineHost, ClipboardShareHost {
   private let serviceUUID = CBUUID(string: "1F9ED31D-B738-4D4C-A6D8-86DBF0F9C001")
   // Protocol v1 frames. Changed from the raw-UTF-8 chat characteristic (DB912050-…)
   // so old and new builds don't misread each other (14절).
@@ -160,6 +161,7 @@ final class IOSBleBackgroundManager: NSObject, FlutterStreamHandler, EngineHost 
   private let store = IOSPeerStore()
   private let scheduler = MainQueueScheduler()
   private lazy var engine = ProtocolEngine(host: self, store: store, scheduler: scheduler)
+  private lazy var clipboardShare = ClipboardShare(host: self, scheduler: scheduler)
   /// File transfer (`/file`): the `sendFile`/`respondFile`/… methods and `fileTransfer` events.
   private(set) lazy var files = FileShare(
     engine: engine, scheduler: scheduler,
@@ -245,6 +247,13 @@ final class IOSBleBackgroundManager: NSObject, FlutterStreamHandler, EngineHost 
     super.init()
     // The chat's undelivered messages; the chat is gone.
     prefs.removeObject(forKey: "pending_messages")
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(resumeClipboardRequests), name: UIScene.didActivateNotification, object: nil)
+  }
+
+  @objc private func resumeClipboardRequests() {
+    // Let UIApplication finish updating applicationState for the activated scene.
+    DispatchQueue.main.async { [weak self] in self?.clipboardShare.appDidBecomeActive() }
   }
 
   // MARK: - Flutter
@@ -380,6 +389,7 @@ final class IOSBleBackgroundManager: NSObject, FlutterStreamHandler, EngineHost 
     }
     var remaining = peers.count
     for peer in peers {
+      clipboardShare.peerRemoved(peer.peerId)
       files.transfers.peerRemoved(peer.peerId)
       let known = peripheralIds.removeValue(forKey: peer.peerId.description)
       prefs.set(peripheralIds, forKey: peripheralIdsKey)
@@ -664,6 +674,7 @@ final class IOSBleBackgroundManager: NSObject, FlutterStreamHandler, EngineHost 
 
   func setClipboardSharing(_ enabled: Bool) {
     prefs.set(enabled, forKey: clipboardSharingKey)
+    clipboardShare.sharingChanged()
   }
 
   /// Offers a file to the peer at `deviceId` (`/file`): the one at `path`, or one the
@@ -732,34 +743,64 @@ final class IOSBleBackgroundManager: NSObject, FlutterStreamHandler, EngineHost 
     return request.deviceId
   }
 
-  /// iOS lets only the active app read the pasteboard, and there's no way to ask the
-  /// user from the background yet, so a request then gets UNAVAILABLE.
   private func onClipboardRequest(peerId: PeerId, data: DataEnvelope, done: @escaping (Int) -> Void) {
-    guard ClipboardMessage.isGetText(data.payload) else {
-      done(DeliveryStatus.unsupported)
-      return
-    }
-    // The ACK says the request arrived; the clipboard comes in the reply.
-    done(DeliveryStatus.ok)
-    let deviceId = deviceId(forPeer: peerId)
-    let reply = { [weak self] (payload: Data) -> Void in
-      _ = self?.engine.send(
-        peerId: peerId, path: ClipboardMessage.path, payload: payload, replyTo: data.msgId, ttlMs: 0, app: nil
-      ) { status in
-        if status == DeliveryStatus.ok && ClipboardMessage.decodeReply(payload)?.result == ClipboardMessage.ok {
-          self?.emit(type: "clipboardShared", payload: ["deviceId": deviceId])
+    clipboardShare.onRequest(peerId: peerId, data: data, done: done)
+  }
+
+  // MARK: - ClipboardShareHost
+
+  var clipboardSharingEnabled: Bool { clipboardSharing }
+  var clipboardAppIsActive: Bool { UIApplication.shared.applicationState == .active }
+
+  func notifyClipboardRequest(peerId: PeerId, identifier: String, done: @escaping (Bool) -> Void) {
+    let center = UNUserNotificationCenter.current()
+    // initialize already asks for notification permission through files.replay().
+    // Don't leave the peer waiting when this phone cannot show the request.
+    center.getNotificationSettings { [weak self] settings in
+      DispatchQueue.main.async {
+        guard let self else { return done(false) }
+        switch settings.authorizationStatus {
+        case .authorized, .provisional, .ephemeral:
+          break
+        default:
+          return done(false)
+        }
+        guard !self.clipboardAppIsActive else { return done(false) }
+        let name = self.store.peers().first { $0.peerId == peerId }?.name ?? ""
+        let content = UNMutableNotificationContent()
+        content.title = "클립보드 요청: \(name.isEmpty ? self.deviceId(forPeer: peerId) : name)"
+        content.body = "눌러서 이 기기의 클립보드를 보냅니다"
+        content.sound = .default
+        center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil)) { error in
+          DispatchQueue.main.async { done(error == nil) }
         }
       }
     }
-    guard clipboardSharing else { return reply(ClipboardMessage.reply(ClipboardMessage.denied)) }
-    guard UIApplication.shared.applicationState == .active else {
-      return reply(ClipboardMessage.reply(ClipboardMessage.unavailable))
+  }
+
+  func cancelClipboardNotification(_ identifier: String) {
+    let center = UNUserNotificationCenter.current()
+    center.removePendingNotificationRequests(withIdentifiers: [identifier])
+    center.removeDeliveredNotifications(withIdentifiers: [identifier])
+  }
+
+  func replyClipboard(peerId: PeerId, requestId: UInt32, payload: Data) {
+    let deviceId = deviceId(forPeer: peerId)
+    _ = engine.send(
+      peerId: peerId, path: ClipboardMessage.path, payload: payload, replyTo: requestId, ttlMs: 0, app: nil
+    ) { [weak self] status in
+      if status == DeliveryStatus.ok && ClipboardMessage.decodeReply(payload)?.result == ClipboardMessage.ok {
+        self?.emit(type: "clipboardShared", payload: ["deviceId": deviceId])
+      }
     }
+  }
+
+  func readClipboard(_ done: @escaping (Data) -> Void) {
     // Reading another app's content makes iOS ask the user to allow pasting, and the
     // read waits for the answer; keep that off the main queue.
     DispatchQueue.global(qos: .userInitiated).async {
       let payload = IOSBleBackgroundManager.readPasteboard()
-      DispatchQueue.main.async { reply(payload) }
+      DispatchQueue.main.async { done(payload) }
     }
   }
 
@@ -816,6 +857,7 @@ final class IOSBleBackgroundManager: NSObject, FlutterStreamHandler, EngineHost 
     case .peersChanged:
       schedulePeersEvent()
     case .peerUnpaired(_, let peerId):
+      clipboardShare.peerRemoved(peerId)
       files.transfers.peerRemoved(peerId)
       emitDartEvent(event)
     default:

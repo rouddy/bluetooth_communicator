@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		CC1000010000000000000001 /* ClipboardShare.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC1000010000000000000002 /* ClipboardShare.swift */; };
+		CC1000010000000000000003 /* ClipboardShareTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC1000010000000000000004 /* ClipboardShareTests.swift */; };
 		0703C53EDB5F838493A6A30F /* FileTransfersTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 63977096BF178F9B2DDEB74E /* FileTransfersTests.swift */; };
 		0AF723598512BD269268A1A1 /* FileMessageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4FFD4A7C079F0C4EB884A39 /* FileMessageTests.swift */; };
 		FD31F05C1BCA2F6822BDF4D9 /* MediaMessageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11536C5765AE07078C442567 /* MediaMessageTests.swift */; };
@@ -60,6 +62,8 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		CC1000010000000000000002 /* ClipboardShare.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardShare.swift; sourceTree = "<group>"; };
+		CC1000010000000000000004 /* ClipboardShareTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardShareTests.swift; sourceTree = "<group>"; };
 		63977096BF178F9B2DDEB74E /* FileTransfersTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileTransfersTests.swift; sourceTree = "<group>"; };
 		D4FFD4A7C079F0C4EB884A39 /* FileMessageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileMessageTests.swift; sourceTree = "<group>"; };
 		11536C5765AE07078C442567 /* MediaMessageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaMessageTests.swift; sourceTree = "<group>"; };
@@ -128,6 +132,7 @@
 		331C8082294A63A400263BE5 /* RunnerTests */ = {
 			isa = PBXGroup;
 			children = (
+				CC1000010000000000000004 /* ClipboardShareTests.swift */,
 				D4FFD4A7C079F0C4EB884A39 /* FileMessageTests.swift */,
 				11536C5765AE07078C442567 /* MediaMessageTests.swift */,
 				63977096BF178F9B2DDEB74E /* FileTransfersTests.swift */,
@@ -174,6 +179,7 @@
 		97C146F01CF9000F007C117D /* Runner */ = {
 			isa = PBXGroup;
 			children = (
+				CC1000010000000000000002 /* ClipboardShare.swift */,
 				430AD50DDB9F11E081354EAD /* FileShare.swift */,
 				91AF0DBA8B3FBEEAF1B46056 /* IOSPeerStore.swift */,
 				305D078B1B61BABB936C7BA3 /* Protocol */,
@@ -335,6 +341,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				CC1000010000000000000003 /* ClipboardShareTests.swift in Sources */,
 				0AF723598512BD269268A1A1 /* FileMessageTests.swift in Sources */,
 				FD31F05C1BCA2F6822BDF4D9 /* MediaMessageTests.swift in Sources */,
 				0703C53EDB5F838493A6A30F /* FileTransfersTests.swift in Sources */,
@@ -350,6 +357,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				CC1000010000000000000001 /* ClipboardShare.swift in Sources */,
 				B15EAE5E752F05FBC0C3672A /* FileTransfer.swift in Sources */,
 				9EDAB77146CCB9770D2F90BA /* Clipboard.swift in Sources */,
 				ACB1286F4CF6E14A685BA1EA /* Media.swift in Sources */,

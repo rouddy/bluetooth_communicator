@@ -12,7 +12,8 @@ enum ClipboardMessage {
   static let empty = 1
   /// Can't read it right now; the user on that phone was asked. Another reply follows.
   static let waiting = 2
-  /// Can't read it right now and can't ask (e.g. the iOS app isn't on screen).
+  /// Can't read it right now and can't ask (e.g. notifications aren't allowed),
+  /// or the user didn't open the app in time.
   static let unavailable = 3
   /// Clipboard sharing is off there, or its user didn't allow the read.
   static let denied = 4

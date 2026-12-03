@@ -108,17 +108,18 @@ Play가 서비스 계정의 요청을 거부한 것입니다. lane은 트랙을 
 
 ### iOS: `No valid Apple Distribution identity of team B56B7YRWDS`
 
-가져온 `.p12`로 서명할 수 없는 것입니다. 에러에 키체인의 identity 목록이 나오고, 유효하지 않은 identity는 이유(`CSSMERR_TP_NOT_TRUSTED`, `CSSMERR_TP_CERT_EXPIRED` 등)가 함께 나옵니다. 목록이 비어 있다면 `.p12`에 개인 키가 없는 것입니다.
+가져온 `.p12`로 서명할 수 없는 것입니다. 에러에 키체인의 identity 목록이 나오고, 유효하지 않은 identity는 이유(`CSSMERR_TP_NOT_TRUSTED`, `CSSMERR_TP_CERT_EXPIRED` 등)가 함께 나옵니다. 목록이 비어 있다면 `.p12`에 인증서나 개인 키 중 하나가 없는 것입니다. identity는 둘이 함께 있어야 만들어집니다.
 
-원본 `.p12`를 로컬에서 확인합니다(OpenSSL 3이면 `-legacy`가 필요할 수 있습니다).
+원본 `.p12`를 로컬에서 확인합니다.
 
 ```bash
-# 1 이상이어야 합니다: 개인 키가 들어 있음
+# 2가 나와야 합니다(BEGIN/END PRIVATE KEY 두 줄): 개인 키가 들어 있음
 openssl pkcs12 -in distribution.p12 -nodes -nocerts | grep -c "PRIVATE KEY"
 # subject가 "Apple Distribution: … (B56B7YRWDS)"이고, notAfter가 지나지 않아야 합니다
 openssl pkcs12 -in distribution.p12 -nokeys | openssl x509 -noout -subject -enddate
 ```
 
-- 키체인 접근에서 내보낼 때는 **내 인증서** 항목에서 인증서를 펼쳐 개인 키가 함께 있는지 확인하고, 인증서와 개인 키를 함께 내보냅니다. 개인 키가 없는 인증서(다른 Mac에서 만든 것)는 만든 Mac에서 내보내거나 새로 만듭니다.
+- 두 번째 명령이 `Could not find certificate`를 내면, 먼저 `-nokeys` 뒤에 `-legacy`를 붙여 다시 해 봅니다. 키체인 접근이 내보낸 `.p12`는 인증서를 구형 방식(RC2)으로 암호화하는데, OpenSSL 3은 `-legacy` 없이는 이것을 풀지 못합니다. CI의 macOS는 문제없이 읽습니다. 그래도 같은 에러가 나면 `.p12`에 인증서가 없는 것입니다.
+- 키체인 접근에서는 **내 인증서** 항목에서 인증서 줄을 골라 내보냅니다. 펼쳤을 때 아래에 개인 키가 보이는 줄입니다. 개인 키 줄을 골라 내보내면 인증서 없이 키만 들어갑니다. 개인 키가 없는 인증서(다른 Mac에서 만든 것)는 만든 Mac에서 내보내거나 새로 만듭니다.
 - 팀을 `B56B7YRWDS`로 바꾨으므로, 예전 팀(`7AZGU4T6FD`)의 인증서는 쓸 수 없습니다.
 - 새 `.p12`를 넣을 때는 `IOS_DIST_CERT_P12_BASE64`와 `IOS_DIST_CERT_PASSWORD`를 함께 바꿉니다.
