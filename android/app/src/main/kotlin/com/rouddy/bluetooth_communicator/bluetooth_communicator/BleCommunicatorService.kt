@@ -29,15 +29,20 @@ class BleCommunicatorService : Service() {
     private val binder = object : IBleCommunicator.Stub() {
         override fun getApiVersion() = IBleCommunicator.API_VERSION
 
-        override fun getPeers(): List<PeerInfo> {
+        override fun getPeers(): List<PeerInfo> = getPeerStates().filter {
+            it.appState == IBleCommunicator.APP_AVAILABLE
+        }
+
+        override fun getPeerStates(): List<PeerInfo> {
             val identities = callerIdentities()
             return BleRuntime.peerSnapshot
-                .filter { summary -> summary.caps?.apps?.any { it in identities } == true }
                 .map { summary ->
                     PeerInfo().apply {
                         peerId = summary.peer.peerId.toString()
                         name = summary.peer.name
                         connected = summary.connected
+                        appState = summary.stateFor(identities)
+                        appStateCurrent = summary.appStateCurrent
                     }
                 }
         }

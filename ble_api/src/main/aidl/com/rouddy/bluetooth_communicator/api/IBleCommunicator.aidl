@@ -24,8 +24,9 @@ interface IBleCommunicator {
     /**
      * 2: send() returns the message's msgId, which a reply to it carries as replyTo
      * (1 returned a local request id).
+     * 3: getPeerStates() and per-app availability on PeerInfo.
      */
-    const int API_VERSION = 2;
+    const int API_VERSION = 3;
     const String SERVICE_PACKAGE = "com.rouddy.bluetooth_communicator.bluetooth_communicator";
     const String ACTION_BIND = "com.rouddy.bluetooth_communicator.action.BIND";
 
@@ -50,6 +51,13 @@ interface IBleCommunicator {
     /** Sent, but not acknowledged; the peer may have received it. */
     const int STATUS_EXPIRED_UNCONFIRMED = 1001;
 
+    /** This peer hasn't advertised its apps yet. Absence is not a removal. */
+    const int APP_UNKNOWN = 0;
+    /** The last received CAPS includes the caller's package and signing certificate. */
+    const int APP_AVAILABLE = 1;
+    /** The last received CAPS excludes that identity (uninstalled or unable to receive). */
+    const int APP_UNAVAILABLE = 2;
+
     /** Never moves (id 0): an app of any version can ask it. */
     int getApiVersion() = 0;
 
@@ -73,4 +81,13 @@ interface IBleCommunicator {
     void registerListener(IBleListener listener) = 3;
 
     void unregisterListener(IBleListener listener) = 4;
+
+    /**
+     * All paired phones, including those where the caller's app is unknown or
+     * unavailable. onPeersChanged() invalidates this snapshot too. App state is
+     * remembered across disconnections and communicator restarts; appStateCurrent
+     * becomes true only after this session's CAPS has arrived. A disconnected or
+     * still-checking peer must not be reported as an uninstalled app.
+     */
+    List<PeerInfo> getPeerStates() = 5;
 }

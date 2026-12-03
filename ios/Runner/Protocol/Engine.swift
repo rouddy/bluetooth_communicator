@@ -618,7 +618,7 @@ final class ProtocolEngine {
     }
   }
 
-  /// The last CAPS `peerId` sent (kept across its sessions), or nil if none yet.
+  /// Last CAPS, kept while disconnected; nil on a new session until fresh CAPS arrives.
   func capsOf(_ peerId: PeerId) -> Capabilities? { channels[peerId]?.caps }
 
   private func close(_ link: Link) {
@@ -1204,6 +1204,8 @@ final class ProtocolEngine {
     }
     let channel = channel(peerId)
     channel.link = link
+    // Recheck the peer's apps before sending queued requests on a new session.
+    channel.caps = nil
     channel.maxMessageSize = min(Int64(hello.maxMessageSize ?? UInt32(maxMessageBytes)), Int64(maxMessageBytes))
     host.onEvent(.connected(deviceId: link.deviceId, peerId: peerId, name: link.peerName))
     host.onEvent(.peersChanged)

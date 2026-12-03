@@ -32,7 +32,7 @@ dependencyResolutionManagement {
 
 // app/build.gradle.kts
 dependencies {
-    implementation("com.rouddy.bluetooth_communicator:ble-api:2.0.0")
+    implementation("com.rouddy.bluetooth_communicator:ble-api:3.0.0")
 }
 ```
 
@@ -66,6 +66,50 @@ when (BleApi.checkCommunicator(context)) {
 - 오래된 Communicator와 `COMPATIBLE`이어도, 그 Communicator의 `getApiVersion()`보다 새로운 메서드는 없습니다.
 - 결과는 예외가 아니라 값입니다. 호환되지 않는 것은 실패가 아니라 앱이 사용자에게 안내할 상태이고, `when`이 모든 경우를 다루게 합니다. bind를 막을지는 앱이 정합니다.
 - Communicator도 같은 방법으로 등록된 앱을 확인해서, 설정 화면의 **연동된 앱**에 표시합니다(`BleApi.checkApp`).
+
+## 앱별 기기 목록과 선택한 기기의 가용성 (API v3)
+
+`getPeerStates()`는 페어링된 기기 전체에 대해 **호출한 앱의 패키지명과 서명**을 기준으로 상태를 돌려줍니다. 다른 앱의 설치 목록은 노출하지 않습니다. 기존 `getPeers()`는 마지막으로 이 앱의 수신 가능 여부가 확인된 기기만 돌려줍니다.
+
+| 필드 | 뜻 |
+|---|---|
+| `appState = APP_UNKNOWN` | 상대 앱 목록을 아직 받지 못함. 삭제로 판단하면 안 됩니다 |
+| `appState = APP_AVAILABLE` | 마지막 CAPS에 같은 앱 식별자가 있음. 연결이 끊겨도 이 값은 보존됩니다 |
+| `appState = APP_UNAVAILABLE` | 마지막 CAPS에 같은 앱 식별자가 없음. 삭제, 수신 서비스 중지, 서명 변경 등이 원인일 수 있습니다 |
+| `connected` | 현재 인증된 세션이 연결되어 있음 |
+| `appStateCurrent` | 현재 세션의 새 CAPS로 확인한 상태임. 재연결 직후에는 `false`입니다 |
+
+이 기록은 Communicator를 다시 시작해도 유지됩니다. 새 세션에서는 새 CAPS를 받기 전까지 요청 메시지를 대기시켜, 오프라인에서 삭제된 앱에 이전 상태만 보고 보내지 않습니다. 연결되지 않은 동안의 삭제는 알 수 없고, 재연결해 CAPS를 받은 뒤 반영합니다.
+
+라이브러리의 `BlePeerTracker`를 사용하면 기기 목록과 열린 화면의 선택 상태를 함께 관리할 수 있습니다. 메서드는 UI 스레드에서 호출합니다.
+
+```kotlin
+val tracker = BlePeerTracker()
+
+// 바인딩 직후, 화면 복귀 시, IBleListener.onPeersChanged()에서 UI 스레드로 전환한 뒤 실행
+fun refresh() {
+    if (communicator.apiVersion < 3) {
+        showCommunicatorUpdateRequired()
+        return
+    }
+    val snapshot = communicator.peerStates // 실패하면 오류 표시. 빈 목록으로 대체하지 않습니다.
+    val notice = tracker.update(snapshot)
+    showDeviceList(tracker.availablePeers) // 예: A에서 B, C
+    if (notice != null) {
+        cancelRemoteOperation(notice.peerId)
+        showAlertThenDeviceList("${notice.name}의 상대 앱이 삭제되었거나 수신할 수 없습니다")
+    }
+    enableSend(BlePeerTracker.canSendNow(tracker.selectedPeer))
+}
+
+// 목록에서 사용자가 고른 기기만 열고, 메시지도 그 peerId에 보냅니다.
+if (tracker.select(selectedPeerId)) openConversation(tracker.selectedPeer)
+```
+
+- 단순 연결 끊김과 CAPS 확인 중에는 선택한 화면을 유지합니다. 상대 앱 부재가 확인되거나 기기 페어링 기록이 사라졌을 때만 `Notice`가 한 번 반환됩니다.
+- 이 기능은 각 연동 앱에서 적용해야 합니다. `noti classifier`가 API v3와 위 갱신·알림 처리를 사용해야 그 앱에서도 원격 모델 사용을 취소하고 목록으로 복귀합니다. Communicator가 다른 앱의 화면을 직접 이동시키지는 않습니다.
+- B에서 `test_app`을 삭제하면 A의 `test_app` 목록에서 B가 빠집니다. `noti classifier`는 별도의 앱 식별자이므로 영향을 받지 않습니다. 반대도 같습니다.
+- 기존 AIDL 메서드와 transaction id는 유지했습니다. API v1/v2 클라이언트도 기존 기능을 사용할 수 있지만, 상세 가용성 API와 `BlePeerTracker`의 동작에는 v3 Communicator가 필요합니다.
 
 ## AIDL을 바꿀 때
 

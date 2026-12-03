@@ -230,6 +230,45 @@ class EngineTest {
     }
 
     @Test
+    fun `an app removed while disconnected rejects queued requests using fresh CAPS`() {
+        pair().drop()
+        b.caps = Capabilities(emptyList(), emptyList())
+        val results = a.send(b, "queued for deleted app".toByteArray())
+        network.connect(a, b)
+        settle()
+        assertEquals(listOf(DeliveryStatus.NO_RECEIVER), results)
+        assertTrue(b.delivered.isEmpty())
+        assertTrue(a.engine.peerSummaries().single().caps!!.apps.isEmpty())
+    }
+
+    @Test
+    fun `an app installed while disconnected can receive queued requests after fresh CAPS`() {
+        b.caps = Capabilities(emptyList(), emptyList())
+        pair().drop()
+        b.caps = Capabilities(emptyList(), listOf(TEST_APP))
+        val results = a.send(b, "queued for new app".toByteArray())
+        network.connect(a, b)
+        settle()
+        assertEquals(listOf(DeliveryStatus.OK), results)
+        assertEquals(1, b.delivered.size)
+    }
+
+    @Test
+    fun `removing B's app leaves A to C messaging available`() {
+        pair()
+        val c = network.phone("C", "CC:CC", PeerId(ByteArray(16) { 0x55 }))
+        network.connect(a, c, userInitiated = true)
+        settle()
+        b.caps = Capabilities(emptyList(), emptyList())
+        b.engine.capsChanged()
+        settle()
+        val peers = a.engine.peerSummaries().associateBy { it.peer.peerId }
+        assertTrue(peers[b.peerId]!!.caps!!.apps.isEmpty())
+        assertEquals(listOf(TEST_APP), peers[c.peerId]!!.caps!!.apps)
+        assertEquals(listOf(DeliveryStatus.OK), a.send(c, "still connected".toByteArray()).also { settle() })
+    }
+
+    @Test
     fun `frames stay within an attribute value even with the largest MTU`() {
         network.maxFrameSize = 514 // ATT MTU 517 - 3
         pair()
