@@ -26,7 +26,6 @@ import com.rouddy.bluetooth_communicator.bluetooth_communicator.protocol.MediaMe
 import com.rouddy.bluetooth_communicator.bluetooth_communicator.protocol.LocalIdentity
 import com.rouddy.bluetooth_communicator.bluetooth_communicator.protocol.PeerId
 import com.rouddy.bluetooth_communicator.bluetooth_communicator.protocol.PeerState
-import com.rouddy.bluetooth_communicator.bluetooth_communicator.protocol.PeerSummary
 import com.rouddy.bluetooth_communicator.bluetooth_communicator.protocol.Platform
 import com.rouddy.bluetooth_communicator.bluetooth_communicator.protocol.ProtocolEngine
 import com.rouddy.bluetooth_communicator.bluetooth_communicator.protocol.RejectReason
@@ -80,8 +79,10 @@ object BleRuntime : EngineHost {
 
     /** The peers as of the last change, for binder threads (AIDL getPeers). */
     @Volatile
-    var peerSnapshot: List<PeerSummary> = emptyList()
+    var peerSnapshot: List<AppPeerSnapshot> = emptyList()
         private set
+
+    private lateinit var peerApps: PeerAppDirectory
 
     /** Timers on the main looper, for the engine and the service's GATT queues. */
     val scheduler: Scheduler = object : Scheduler {
@@ -102,7 +103,11 @@ object BleRuntime : EngineHost {
         this.context = context.applicationContext
         store = AndroidPeerStore(this.context)
         engine = ProtocolEngine(this, store, scheduler)
-        peerSnapshot = engine.peerSummaries()
+        val prefs = this.context.getSharedPreferences("ble_identity", Context.MODE_PRIVATE)
+        peerApps = PeerAppDirectory(prefs.getString("peer_app_caps", null)) {
+            prefs.edit().putString("peer_app_caps", it).apply()
+        }
+        peerSnapshot = peerApps.update(engine.peerSummaries())
         registry = AppRegistry(this.context)
         router = registry
         ClipboardShare.init(this.context)
@@ -272,7 +277,7 @@ object BleRuntime : EngineHost {
         peersEventPending = true
         handler.post {
             peersEventPending = false
-            peerSnapshot = engine.peerSummaries()
+            peerSnapshot = peerApps.update(engine.peerSummaries())
             BleEventBus.emit(peersEvent())
             router?.onPeersChanged()
         }

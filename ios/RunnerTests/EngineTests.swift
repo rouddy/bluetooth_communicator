@@ -63,6 +63,44 @@ final class EngineTests: XCTestCase {
     XCTAssertTrue(b.pairingRequests.isEmpty)
   }
 
+  func testAnAppRemovedWhileDisconnectedRejectsQueuedRequestsUsingFreshCaps() {
+    pair().drop()
+    b.caps = Capabilities(builtins: [], apps: [])
+    let results = a.send(to: b, Data("queued for deleted app".utf8))
+    network.connect(a, b)
+    settle()
+    XCTAssertEqual(results.value, [DeliveryStatus.noReceiver])
+    XCTAssertTrue(b.delivered.isEmpty)
+    XCTAssertTrue(a.engine.peerSummaries().first!.caps!.apps.isEmpty)
+  }
+
+  func testAnAppInstalledWhileDisconnectedReceivesQueuedRequestsAfterFreshCaps() {
+    b.caps = Capabilities(builtins: [], apps: [])
+    pair().drop()
+    b.caps = Capabilities(builtins: [], apps: [testApp])
+    let results = a.send(to: b, Data("queued for new app".utf8))
+    network.connect(a, b)
+    settle()
+    XCTAssertEqual(results.value, [DeliveryStatus.ok])
+    XCTAssertEqual(b.delivered.count, 1)
+  }
+
+  func testRemovingBsAppLeavesAToCMessagingAvailable() {
+    pair()
+    let c = network.phone("C", "CC:CC", PeerId(Data(repeating: 0x55, count: 16)))
+    network.connect(a, c, userInitiated: true)
+    settle()
+    b.caps = Capabilities(builtins: [], apps: [])
+    b.engine.capsChanged()
+    settle()
+    let peers = a.engine.peerSummaries()
+    XCTAssertTrue(peers.first { $0.peer.peerId == b.peerId }!.caps!.apps.isEmpty)
+    XCTAssertEqual(peers.first { $0.peer.peerId == c.peerId }!.caps!.apps, [testApp])
+    let results = a.send(to: c, Data("still connected".utf8))
+    settle()
+    XCTAssertEqual(results.value, [DeliveryStatus.ok])
+  }
+
   func testConnectingOnItsOwnToAPhoneWithoutAKeyIsRejectedWithoutAPrompt() {
     let connection = network.connect(a, b)
     settle()

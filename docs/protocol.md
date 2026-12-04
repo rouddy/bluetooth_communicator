@@ -366,7 +366,7 @@ ACK는 "도착했다"는 뜻입니다. 실행 결과는 따로 `REPLY` DATA로 �
 - 텍스트는 60,000바이트까지입니다. envelope와 SEALED를 더해도 `maxMessageSize`(65,536)에 들어갑니다.
 - 운영체제 제한: Android 10+와 iOS는 앱이 화면에 보이고 포커스를 가졌을 때만 클립보드를 읽게 합니다.
   - Android: 앱에 포커스가 있으면 바로 읽어서 답합니다. 아니면 "눌러서 보내기" 알림을 띄우고 `WAITING`으로 답한 뒤, 사용자가 알림을 눌러 앱에 포커스가 오면 읽어서 다시 답합니다(60초 안에).
-  - iOS: 앱이 활성 상태면 읽습니다. 다른 앱이 넣은 내용이면 iOS가 "붙여넣기 허용"을 묻습니다. 앱이 활성 상태가 아니면 `UNAVAILABLE`입니다(iOS에는 아직 알림 흐름이 없음).
+  - iOS: 앱이 활성 상태면 읽습니다. 다른 앱이 넣은 내용이면 iOS가 "붙여넣기 허용"을 묻습니다. 활성 상태가 아니면 요청한 기기 이름을 담은 로컬 알림을 띄우고 `WAITING`으로 답합니다. 알림이나 아이콘으로 앱을 열어 활성화하면 읽어서 다시 답합니다. 각 요청은 55초까지 기다리고, 만료되거나 알림을 띄울 수 없으면 `UNAVAILABLE`입니다. 만료·응답·공유 해제·페어링 해제 시 알림을 지웁니다. iOS가 앱을 일시 정지해 타이머 실행이 늦어져도 활성화 시 만료 여부를 다시 확인해 오래된 요청에는 클립보드를 보내지 않습니다.
 - 요청한 쪽은 마지막 답을 60초까지 기다리고, `OK`면 받은 텍스트를 자기 클립보드에 넣습니다.
 - 두 플랫폼 모두 CAPS에 `/clipboard`를 넣습니다. 앱 설정에서 공유를 꺼도 CAPS에는 남기고 `DENIED`로 답합니다. 그래야 요청한 쪽이 "지원하지 않음"과 "허용하지 않음"을 구분합니다.
 - `REPLY`는 상대가 보낸 요청에 대한 답이므로, 보낼 때 상대 CAPS를 확인하지 않습니다(8절의 보내는 쪽 확인은 요청에만 적용).
@@ -517,6 +517,7 @@ interface IBleCommunicator {
               long ttlMillis, IBleSendCallback callback) = 2;
     void registerListener(IBleListener listener) = 3;
     void unregisterListener(IBleListener listener) = 4;
+    List<PeerInfo> getPeerStates() = 5; // API v3: 앱 가용성 확인용 전체 기기 목록
 }
 
 oneway interface IBleListener {
@@ -528,11 +529,16 @@ oneway interface IBleSendCallback {
     void onResult(long requestId, int status) = 0;   // 9절의 결과 코드
 }
 
-parcelable PeerInfo { String peerId; String name; boolean connected; }
+parcelable PeerInfo {
+    String peerId; String name; boolean connected;
+    int appState; boolean appStateCurrent; // API v3, 끝에 추가
+}
 ```
 
 - `send()`는 메시지의 msgId를 돌려줍니다(API v2. v1은 로컬 요청 id였음). msgId는 바인더 스레드에서 바로 정하므로, 앱은 상대의 답장(`replyTo`가 그 msgId인 메시지)보다 먼저 받습니다. 그래서 요청과 답장을 짝지을 수 있습니다. 곧바로 실패하는 요청(`DENIED` 등)도 id를 받고, `onResult`는 언제나 한 번 옵니다.
-- `getPeers()`는 CAPS에 호출자와 같은 앱 식별자가 있는 peer만 돌려줍니다.
+- `getPeers()`는 마지막 CAPS에 호출자와 같은 앱 식별자가 있는 peer만 돌려줍니다. 이 앱 목록은 연결 끊김과 Communicator 재시작 후에도 보존합니다.
+- API v3의 `getPeerStates()`는 페어링 기기 전체를 돌려주며, `appState`는 호출자에 대한 `APP_UNKNOWN`(0), `APP_AVAILABLE`(1), `APP_UNAVAILABLE`(2)입니다. `appStateCurrent`는 현재 연결의 CAPS로 확인한 값인지 나타냅니다. 재연결 시 이전 CAPS를 지우고 새 CAPS까지 요청 전송을 기다립니다. 새 CAPS가 없는 동안 이전 가용성은 캐시에서 표시하되 `appStateCurrent=false`이므로 연결 끊김을 삭제로 오인하지 않습니다.
+- 연결 중 앱 삭제는 CAPS 갱신으로, 오프라인에서의 삭제는 다음 연결의 CAPS로 확인합니다. `onPeersChanged()` 후 성공한 `getPeerStates()` 결과를 `BlePeerTracker.update()`에 넘기면 목록을 갱신하고, 선택한 앱이 없어졌을 때 알림 후 목록으로 복귀할 수 있습니다. CAPS 부재는 삭제 외에도 수신 중지·서명 변경일 수 있으므로 삭제를 단정하지 않습니다. 이 UI 처리는 각 클라이언트 앱이 구현합니다([ble_api/README.md](../ble_api/README.md)).
 - 앱은 자기 패키지의 path만 받으므로, listener에는 path 필터가 없습니다.
 - **수신 경로**: 등록된 listener가 있으면 `onMessage`로 넘기고 ACK `OK`를 보냅니다. listener가 없으면, 클라이언트 앱이 action `com.rouddy.bluetooth_communicator.action.RECEIVE`로 선언한 service(`IBleListener`를 돌려줌)에 bind해서 넘깁니다(Wear OS의 `WearableListenerService` 방식). 둘 다 없으면 `NO_RECEIVER`입니다.
 - Android 11+ 패키지 가시성 때문에 이 앱의 manifest에 그 action의 `<queries>`가 필요합니다.

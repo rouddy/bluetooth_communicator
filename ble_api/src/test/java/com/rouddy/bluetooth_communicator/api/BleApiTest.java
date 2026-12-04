@@ -63,6 +63,7 @@ public class BleApiTest {
         assertEquals(3, IBleCommunicator.Stub.TRANSACTION_send);
         assertEquals(4, IBleCommunicator.Stub.TRANSACTION_registerListener);
         assertEquals(5, IBleCommunicator.Stub.TRANSACTION_unregisterListener);
+        assertEquals(6, IBleCommunicator.Stub.TRANSACTION_getPeerStates);
         assertEquals(1, IBleListener.Stub.TRANSACTION_onMessage);
         assertEquals(2, IBleListener.Stub.TRANSACTION_onPeersChanged);
         assertEquals(1, IBleSendCallback.Stub.TRANSACTION_onResult);

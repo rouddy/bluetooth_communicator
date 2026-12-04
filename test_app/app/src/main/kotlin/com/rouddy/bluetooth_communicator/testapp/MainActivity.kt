@@ -1,24 +1,29 @@
 package com.rouddy.bluetooth_communicator.testapp
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.Bundle
+import android.os.Build
 import android.os.IBinder
 import android.os.RemoteException
 import android.util.Log
 import android.view.WindowInsets
+import android.view.View
+import android.window.OnBackInvokedDispatcher
 import android.view.inputmethod.EditorInfo
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ScrollView
-import android.widget.Spinner
+import android.widget.ListView
 import android.widget.TextView
 import com.rouddy.bluetooth_communicator.api.BleApi
 import com.rouddy.bluetooth_communicator.api.BleCompatibility
+import com.rouddy.bluetooth_communicator.api.BlePeerTracker
 import com.rouddy.bluetooth_communicator.api.IBleCommunicator
 import com.rouddy.bluetooth_communicator.api.IBleListener
 import com.rouddy.bluetooth_communicator.api.IBleSendCallback
@@ -36,12 +41,22 @@ import java.util.UUID
 class MainActivity : Activity() {
     private var service: IBleCommunicator? = null
     private var peers: List<PeerInfo> = emptyList()
+    private val peerTracker = BlePeerTracker()
+    private var supportsPeerStates = false
+    private var pendingPeerId: String? = null
+    private var pendingNotice: BlePeerTracker.Notice? = null
+    private var noticeDialog: AlertDialog? = null
+    private var resumed = false
     private var pendingText: String? = null
     private var bound = false
     private var compatibility = BleCompatibility.COMPATIBLE
 
     private lateinit var status: TextView
-    private lateinit var peerSpinner: Spinner
+    private lateinit var peerList: ListView
+    private lateinit var deviceList: View
+    private lateinit var conversation: View
+    private lateinit var conversationTitle: TextView
+    private lateinit var sendButton: Button
     private lateinit var input: EditText
     private lateinit var log: TextView
     private lateinit var scroll: ScrollView
@@ -54,6 +69,7 @@ class MainActivity : Activity() {
             val communicator = IBleCommunicator.Stub.asInterface(binder)
             service = communicator
             try {
+                supportsPeerStates = communicator.apiVersion >= 3
                 communicator.registerListener(listener)
                 showStatus("서비스 연결됨 (API v${communicator.apiVersion})")
             } catch (e: RemoteException) {
@@ -66,12 +82,15 @@ class MainActivity : Activity() {
         // The communicator's process died; Android binds again once it's back.
         override fun onServiceDisconnected(name: ComponentName) {
             service = null
+            renderScreen()
             showStatus("서비스 연결 끊김 · 다시 연결하는 중…")
         }
 
         // The communicator was updated or reinstalled: this binding is over for good.
         override fun onBindingDied(name: ComponentName) {
             service = null
+            supportsPeerStates = false
+            renderScreen()
             bound = false
             unbindService(this)
             showStatus("서비스가 다시 시작됨 · 다시 연결하는 중…")
@@ -89,7 +108,7 @@ class MainActivity : Activity() {
         }
 
         override fun onPeersChanged() {
-            runOnUiThread { refreshPeers() }
+            runOnUiThread { if (!isDestroyed) refreshPeers() }
         }
     }
 
@@ -99,37 +118,83 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
         status = findViewById(R.id.status)
-        peerSpinner = findViewById(R.id.peers)
+        peerList = findViewById(R.id.peers)
+        peerList.emptyView = findViewById(R.id.empty_peers)
+        deviceList = findViewById(R.id.device_list)
+        conversation = findViewById(R.id.conversation)
+        conversationTitle = findViewById(R.id.conversation_title)
+        sendButton = findViewById(R.id.send)
         input = findViewById(R.id.input)
         log = findViewById(R.id.log)
         scroll = findViewById(R.id.scroll)
+        peerTracker.restoreSelection(savedInstanceState?.getString("selectedPeerId"), savedInstanceState?.getString("selectedName"))
         // Edge to edge (targetSdk 35+): keep the content clear of the bars and keyboard.
         findViewById<android.view.View>(R.id.root).setOnApplyWindowInsetsListener { view, insets ->
             val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             WindowInsets.CONSUMED
         }
-        findViewById<Button>(R.id.send).setOnClickListener { sendInput() }
+        sendButton.setOnClickListener { sendInput() }
         findViewById<Button>(R.id.refresh).setOnClickListener { refreshPeers() }
+        findViewById<Button>(R.id.back_to_peers).setOnClickListener { backToPeers() }
+        peerList.setOnItemClickListener { _, _, position, _ ->
+            peers.getOrNull(position)?.let { peer ->
+                if (peerTracker.select(peer.peerId)) {
+                    input.text.clear()
+                    renderScreen()
+                }
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) {
+                if (!backToPeers()) finish()
+            }
+        }
         input.setOnEditorActionListener { _, actionId, _ ->
             (actionId == EditorInfo.IME_ACTION_SEND).also { if (it) sendInput() }
         }
         MessageLog.addListener(logChanged)
-        renderLog()
+        renderScreen()
         pendingText = intent.getStringExtra(EXTRA_TEXT)
+        pendingPeerId = intent.getStringExtra(EXTRA_PEER_ID)
         bind()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+        refreshPeers()
+        showPendingNotice()
+    }
+
+    override fun onPause() {
+        resumed = false
+        super.onPause()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("selectedPeerId", peerTracker.selectedPeerId)
+        outState.putString("selectedName", peerTracker.selectedName)
+        super.onSaveInstanceState(outState)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (!backToPeers()) super.onBackPressed()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         intent.getStringExtra(EXTRA_TEXT)?.let {
             pendingText = it
+            pendingPeerId = intent.getStringExtra(EXTRA_PEER_ID)
             sendPendingText()
         }
     }
 
     override fun onDestroy() {
         MessageLog.removeListener(logChanged)
+        noticeDialog?.dismiss()
         try {
             service?.unregisterListener(listener)
         } catch (e: RemoteException) {
@@ -171,25 +236,92 @@ class MainActivity : Activity() {
 
     private fun refreshPeers() {
         val communicator = service ?: return
-        peers = try {
-            communicator.peers
-        } catch (e: RemoteException) {
-            emptyList()
+        if (!supportsPeerStates) {
+            showStatus("기기별 앱 상태를 확인하려면 BLE Communicator API v3 이상으로 업데이트하세요")
+            renderScreen()
+            return
         }
-        peers.forEach { MessageLog.rememberName(this, it.peerId, it.name) }
-        val selected = (peerSpinner.selectedItemPosition).takeIf { it >= 0 }?.let { peers.getOrNull(it)?.peerId }
-        peerSpinner.adapter = ArrayAdapter(
+        val snapshot = try {
+            communicator.peerStates
+        } catch (e: RemoteException) {
+            showStatus("기기 목록을 확인하지 못했습니다: ${e.message}")
+            service = null
+            renderScreen()
+            return
+        }
+        peerTracker.update(snapshot)?.let { pendingNotice = it }
+        peers = peerTracker.availablePeers
+        snapshot.forEach { MessageLog.rememberName(this, it.peerId, it.name) }
+        peerList.adapter = ArrayAdapter(
             this,
-            android.R.layout.simple_spinner_dropdown_item,
-            peers.map { "${it.name} · ${if (it.connected) "연결됨" else "연결 안 됨"}" }
+            android.R.layout.simple_list_item_1,
+            peers.map { "${it.name} · ${connectionLabel(it)}" }
         )
-        peers.indexOfFirst { it.peerId == selected }.takeIf { it >= 0 }?.let(peerSpinner::setSelection)
-        if (peers.isEmpty()) {
+        if (peers.isEmpty() && snapshot.any { it.appState == IBleCommunicator.APP_UNKNOWN || (it.connected && !it.appStateCurrent) }) {
+            showStatus("서비스 연결됨 · 상대 앱을 확인하는 중…")
+        } else if (peers.isEmpty()) {
             showStatus("이 앱이 설치된 페어링 기기가 없습니다")
         } else {
             showStatus("서비스 연결됨 · 기기 ${peers.size}대")
         }
         Log.i(TAG, "Peers: ${peers.map { "${it.name}(${it.peerId}, connected=${it.connected})" }}")
+        renderScreen()
+        showPendingNotice()
+        sendPendingText()
+    }
+
+    private fun connectionLabel(peer: PeerInfo?): String = when {
+        service == null -> "서비스 재연결 중…"
+        peer == null || peer.appState == IBleCommunicator.APP_UNKNOWN -> "상대 앱 확인 중…"
+        !peer.connected -> "연결 끊김 · 재연결 대기 중"
+        !peer.appStateCurrent -> "상대 앱 확인 중…"
+        else -> "연결됨"
+    }
+
+    private fun renderScreen() {
+        if (pendingNotice != null || noticeDialog != null) {
+            sendButton.isEnabled = false
+            input.isEnabled = false
+            return
+        }
+        val chatting = peerTracker.selectedPeerId != null
+        deviceList.visibility = if (chatting) View.GONE else View.VISIBLE
+        conversation.visibility = if (chatting) View.VISIBLE else View.GONE
+        val peer = peerTracker.selectedPeer
+        conversationTitle.text = "${peerTracker.selectedName ?: "기기"} · ${connectionLabel(peer)}"
+        val ready = service != null && supportsPeerStates && BlePeerTracker.canSendNow(peer)
+        sendButton.isEnabled = ready
+        input.isEnabled = ready
+        renderLog()
+    }
+
+    private fun backToPeers(): Boolean {
+        if (peerTracker.selectedPeerId == null) return false
+        peerTracker.clearSelection()
+        input.text.clear()
+        renderScreen()
+        return true
+    }
+
+    private fun showPendingNotice() {
+        if (!resumed || isFinishing || isDestroyed || noticeDialog != null) return
+        val notice = pendingNotice ?: return
+        pendingNotice = null
+        val message = when (notice.reason) {
+            BlePeerTracker.Reason.APP_UNAVAILABLE -> "${notice.name}의 상대 앱이 삭제되었거나 수신할 수 없습니다. 기기 목록으로 이동합니다."
+            BlePeerTracker.Reason.PEER_REMOVED -> "${notice.name}의 페어링 또는 연결 기록이 해제되었습니다. 기기 목록으로 이동합니다."
+        }
+        Log.i(TAG, "Peer unavailable: ${notice.peerId}, ${notice.reason}")
+        noticeDialog = AlertDialog.Builder(this)
+            .setTitle("통신할 수 없는 기기")
+            .setMessage(message)
+            .setPositiveButton("확인") { _, _ -> renderScreen() }
+            .setOnDismissListener {
+                noticeDialog = null
+                renderScreen()
+                showPendingNotice()
+            }
+            .show()
     }
 
     private fun sendInput() {
@@ -197,7 +329,7 @@ class MainActivity : Activity() {
         if (text.isEmpty()) {
             return
         }
-        val peer = peers.getOrNull(peerSpinner.selectedItemPosition) ?: return
+        val peer = peerTracker.selectedPeer ?: return
         if (send(peer, text)) {
             input.text.clear()
         }
@@ -205,19 +337,21 @@ class MainActivity : Activity() {
 
     private fun sendPendingText() {
         val text = pendingText ?: return
-        val peer = peers.firstOrNull { it.connected } ?: peers.firstOrNull() ?: return
-        pendingText = null
-        send(peer, text)
+        val peer = peers.firstOrNull { (pendingPeerId == null || it.peerId == pendingPeerId) && BlePeerTracker.canSendNow(it) } ?: return
+        if (peerTracker.select(peer.peerId)) {
+            renderScreen()
+            if (send(peer, text)) pendingText = null
+        }
     }
 
     private fun send(peer: PeerInfo, text: String): Boolean {
         val communicator = service
-        if (communicator == null) {
+        if (communicator == null || !supportsPeerStates || !BlePeerTracker.canSendNow(peer)) {
             Log.w(TAG, "Not bound to the communicator; not sending")
             return false
         }
         val localId = UUID.randomUUID().toString()
-        MessageLog.sent(this, localId, peer.name, text)
+        MessageLog.sent(this, localId, peer.peerId, peer.name, text)
         val callback = object : IBleSendCallback.Stub() {
             override fun onResult(requestId: Long, status: Int) {
                 Log.i(TAG, "Request $requestId to ${peer.peerId}: ${statusName(status)} ($status)")
@@ -235,13 +369,14 @@ class MainActivity : Activity() {
     }
 
     private fun renderLog() {
-        log.text = MessageLog.lines(this).joinToString("\n")
+        log.text = peerTracker.selectedPeerId?.let { MessageLog.lines(this, it).joinToString("\n") }.orEmpty()
         scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
     }
 
     companion object {
         const val TAG = "TestApp"
         const val EXTRA_TEXT = "text"
+        const val EXTRA_PEER_ID = "peerId"
         private const val REBIND_DELAY_MS = 1_000L
 
         fun statusName(status: Int) = when (status) {

@@ -30,9 +30,11 @@ object MessageLog {
     fun removeListener(listener: () -> Unit) = listeners.remove(listener)
 
     @Synchronized
-    fun lines(context: Context): List<String> {
+    fun lines(context: Context, peerId: String): List<String> {
         val entries = load(context)
-        return List(entries.length()) { entries.getJSONObject(it).getString("line") }
+        return (0 until entries.length()).map { entries.getJSONObject(it) }
+            .filter { it.optString("peerId") == peerId || it.getString("id").startsWith("id-in-$peerId-") }
+            .map { it.getString("line") }
     }
 
     /** Records a received message; returns false for a duplicate. */
@@ -44,13 +46,13 @@ object MessageLog {
         while (seen.size > MAX_SEEN) {
             seen.remove(seen.first())
         }
-        append(context, "id-in-$peerId-$msgId", "${time()} ← ${nameOf(context, peerId)}: $text  ($via, #$msgId)")
+        append(context, "id-in-$peerId-$msgId", peerId, "${time()} ← ${nameOf(context, peerId)}: $text  ($via, #$msgId)")
         return true
     }
 
     @Synchronized
-    fun sent(context: Context, localId: String, peerName: String, text: String) {
-        append(context, localId, "${time()} → $peerName: $text  · 전송 중")
+    fun sent(context: Context, localId: String, peerId: String, peerName: String, text: String) {
+        append(context, localId, peerId, "${time()} → $peerName: $text  · 전송 중")
     }
 
     @Synchronized
@@ -69,6 +71,7 @@ object MessageLog {
     fun clear(context: Context) = save(context, JSONArray())
 
     /** Remembers peer names, so messages received without the activity are labeled. */
+    @Synchronized
     fun rememberName(context: Context, peerId: String, name: String) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val names = JSONObject(prefs.getString(KEY_NAMES, "{}") ?: "{}")
@@ -81,9 +84,9 @@ object MessageLog {
         return JSONObject(prefs.getString(KEY_NAMES, "{}") ?: "{}").optString(peerId).ifEmpty { peerId.take(8) }
     }
 
-    private fun append(context: Context, id: String, line: String) {
+    private fun append(context: Context, id: String, peerId: String, line: String) {
         val entries = load(context)
-        entries.put(JSONObject().put("id", id).put("line", line))
+        entries.put(JSONObject().put("id", id).put("peerId", peerId).put("line", line))
         while (entries.length() > MAX_ENTRIES) {
             entries.remove(0)
         }

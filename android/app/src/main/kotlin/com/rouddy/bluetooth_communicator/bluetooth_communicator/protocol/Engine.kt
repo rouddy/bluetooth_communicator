@@ -770,7 +770,7 @@ class ProtocolEngine(
         PeerSummary(peer, established, channel?.caps, tcp = established && channel?.link?.tcpReady == true)
     }
 
-    /** The last CAPS [peerId] sent (kept across its sessions), or null if none yet. */
+    /** Last CAPS, kept while disconnected; null on a new session until fresh CAPS arrives. */
     fun capsOf(peerId: PeerId): Capabilities? = channels[peerId]?.caps
 
     private fun Link.isLive() = !closed && phase != Phase.DONE
@@ -1412,6 +1412,9 @@ class ProtocolEngine(
         }
         val channel = channel(peerId)
         channel.link = link
+        // The peer may have uninstalled an app while disconnected. Its previous
+        // CAPS cannot authorize new requests on this session.
+        channel.caps = null
         channel.maxMessageSize = (hello.maxMessageSize ?: MAX_MESSAGE_SIZE.toLong()).coerceAtMost(MAX_MESSAGE_SIZE.toLong())
         host.onEvent(EngineEvent.Connected(link.deviceId, peerId, link.peerName))
         host.onEvent(EngineEvent.PeersChanged)

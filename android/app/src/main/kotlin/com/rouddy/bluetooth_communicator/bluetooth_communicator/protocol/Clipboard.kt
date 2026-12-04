@@ -16,7 +16,7 @@ object ClipboardMessage {
     /** Can't read it right now; the user on that phone was asked. Another reply follows. */
     const val WAITING = 2
 
-    /** Can't read it right now and can't ask (e.g. the iOS app isn't on screen). */
+    /** Can't read it right now and can't ask (e.g. notifications aren't allowed), or the user didn't open the app in time. */
     const val UNAVAILABLE = 3
 
     /** Clipboard sharing is off there, or its user didn't allow the read. */
