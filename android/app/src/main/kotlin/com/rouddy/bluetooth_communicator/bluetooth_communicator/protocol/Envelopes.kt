@@ -16,6 +16,7 @@ object DeliveryStatus {
     const val BUSY = 4
     const val DENIED = 5
     const val MALFORMED = 6
+    const val DEFERRED = 7 // Accepted for copying when the app becomes active.
     const val ERROR = 255
 
     /** Not sent before the TTL ran out; safe to retry. */

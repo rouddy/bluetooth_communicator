@@ -100,11 +100,10 @@ final class VectorsTests: XCTestCase {
       ("ack", .ack(refMsgId: 41, status: DeliveryStatus.noReceiver)),
       ("caps", .caps(msgId: 9, builtins: ["/control/media"], apps: [app])),
       ("unpair", .unpair(msgId: 10)),
-      ("clipboardRequest", .data(DataEnvelope(
-        msgId: 12, flags: Envelope.flagAckReq, path: ClipboardMessage.path, replyTo: 0, payload: ClipboardMessage.request()))),
-      ("clipboardReply", .data(DataEnvelope(
-        msgId: 13, flags: Envelope.flagReply, path: ClipboardMessage.path, replyTo: 12,
-        payload: ClipboardMessage.replyWithText("복사한 텍스트")))),
+      ("clipboardPush", .data(DataEnvelope(
+        msgId: 12, flags: Envelope.flagAckReq, path: ClipboardMessage.path, replyTo: 0,
+        payload: ClipboardMessage.push("복사한 텍스트")))),
+      ("clipboardDeferred", .ack(refMsgId: 12, status: DeliveryStatus.deferred)),
       ("fileOffer", .data(DataEnvelope(
         msgId: 20, flags: Envelope.flagAckReq, path: FileMessage.path, replyTo: 0,
         payload: FileMessage.offer(size: 40_000, name: "사진.jpg", mime: "image/jpeg")))),

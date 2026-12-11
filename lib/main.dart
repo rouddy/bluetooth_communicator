@@ -587,8 +587,8 @@ class _SettingsPageState extends State<SettingsPage> {
             onChanged: controller.setCentralEnabled,
           ),
           SwitchListTile(
-            title: const Text('클립보드 공유'),
-            subtitle: const Text('연결된 기기가 이 기기의 클립보드를 가져갈 수 있습니다'),
+            title: const Text('클립보드 받기'),
+            subtitle: const Text('페어링한 기기에서 보낸 텍스트를 이 기기의 클립보드에 복사합니다'),
             value: controller.clipboardSharing,
             onChanged: controller.setClipboardSharing,
           ),
@@ -811,26 +811,27 @@ class DeviceControlPage extends StatelessWidget {
     };
   }
 
-  /// Copies the peer's clipboard to this phone's (docs/protocol.md 10절).
-  Widget _clipboardTile(bool isConnected) {
-    final state = controller.clipboardRequests[device.identifier];
+  Widget _clipboardTile(bool isConnected, bool isPaired) {
+    final state = controller.clipboardTransferFor(device.identifier);
+    final sending = state == ClipboardSendState.sending;
     return ListTile(
       leading: const Icon(Icons.content_paste_go),
-      title: const Text('클립보드 가져오기'),
+      title: const Text('클립보드 보내기'),
       subtitle: Text(switch (state) {
-        ClipboardRequestState.requesting => '가져오는 중…',
-        ClipboardRequestState.waiting => '상대 기기에서 확인을 기다리는 중…',
-        null when isConnected => '상대 기기의 클립보드를 이 기기에 복사합니다',
-        null => '연결되면 쓸 수 있습니다',
+        ClipboardSendState.sending => '보내는 중…',
+        ClipboardSendState.queued => '연결되면 자동으로 보냅니다. 눌러서 대기 중인 내용을 바꿀 수 있습니다.',
+        null when isConnected => '이 기기의 클립보드를 상대 기기에 보냅니다',
+        null when isPaired => '연결되면 자동으로 보냅니다',
+        null => '기기를 다시 연결해 주세요',
       }),
-      enabled: isConnected && state == null,
-      trailing: state == null
-          ? null
-          : const SizedBox.square(
+      enabled: (isConnected || isPaired) && !sending,
+      trailing: sending
+          ? const SizedBox.square(
               dimension: 16,
               child: CircularProgressIndicator(strokeWidth: 2),
-            ),
-      onTap: () => controller.requestClipboard(device.identifier),
+            )
+          : null,
+      onTap: () => controller.sendClipboard(device.identifier),
     );
   }
 
@@ -954,7 +955,7 @@ class DeviceControlPage extends StatelessWidget {
             subtitle: Text(device.identifier),
             trailing: _linkButton(),
           ),
-          if (peerId != null || isConnected) _clipboardTile(isConnected),
+          if (peerId != null || isConnected) _clipboardTile(isConnected, peer?.state == PeerState.paired),
           if (peerId != null || isConnected) _sendFileTile(isConnected),
           if ((peerId != null || isConnected) && !(peer?.isIos ?? false)) _mediaTile(isConnected),
           ...controller.outgoingTransfersTo(device.identifier).map(_outgoingTile),
@@ -1017,11 +1018,14 @@ class BleAppController extends ChangeNotifier {
   /// every phone's name as "iPhone", so the user sets one. Empty means the default.
   String deviceName = '';
 
-  /// Whether peers may take this phone's clipboard (`/clipboard`).
+  /// Whether paired devices may send text to this phone's clipboard.
   bool clipboardSharing = true;
 
-  /// Our clipboard requests in progress, by device.
-  final Map<String, ClipboardRequestState> clipboardRequests = <String, ClipboardRequestState>{};
+  final Map<String, ClipboardSendState> _clipboardSends = {};
+
+  String _clipboardKey(String deviceId) => peerFor(deviceId)?.peerId ?? deviceId;
+
+  ClipboardSendState? clipboardTransferFor(String deviceId) => _clipboardSends[_clipboardKey(deviceId)];
 
   /// The media controls of each peer we pressed keys on (`/control/media`).
   final Map<String, MediaControlState> mediaStates = <String, MediaControlState>{};
@@ -1270,50 +1274,58 @@ class BleAppController extends ChangeNotifier {
     await _invoke('setClipboardSharing', {'enabled': enabled});
   }
 
-  /// Asks [deviceId] for its clipboard; the text lands in this phone's clipboard
-  /// (`clipboard` events).
-  Future<void> requestClipboard(String deviceId) async {
-    if (clipboardRequests.containsKey(deviceId)) {
+  Future<void> sendClipboard(String deviceId) async {
+    final key = _clipboardKey(deviceId);
+    final previous = _clipboardSends[key];
+    if (previous == ClipboardSendState.sending) {
       return;
     }
-    clipboardRequests[deviceId] = ClipboardRequestState.requesting;
+    _clipboardSends[key] = ClipboardSendState.sending;
     notifyListeners();
-    if (!await _invoke('requestClipboard', {'deviceId': deviceId})) {
-      clipboardRequests.remove(deviceId);
+    if (!await _invoke('sendClipboard', {'deviceId': deviceId})) {
+      if (previous == null) {
+        _clipboardSends.remove(key);
+      } else {
+        _clipboardSends[key] = previous;
+      }
       notifyListeners();
     }
   }
 
-  Future<void> _onClipboard(String deviceId, Map<String, dynamic> event) async {
-    final result = event['result'] as String? ?? 'failed';
-    if (result == 'waiting') {
-      clipboardRequests[deviceId] = ClipboardRequestState.waiting;
-      return;
-    }
-    clipboardRequests.remove(deviceId);
+  void _onClipboard(String deviceId, Map<String, dynamic> event) {
+    final key = event['peerId'] as String? ?? _clipboardKey(deviceId);
     final name = _displayName(deviceId);
-    final text = event['text'] as String?;
-    if (result == 'ok' && text != null) {
-      await Clipboard.setData(ClipboardData(text: text));
-      _notices.add('$name의 클립보드를 가져왔습니다. 붙여넣을 수 있습니다.');
-    } else {
-      _reportError(_clipboardFailure(name, result, event['status'] as int?));
+    final status = event['status'] as int?;
+    switch (event['result']) {
+      case 'sending':
+        _clipboardSends[key] = ClipboardSendState.sending;
+      case 'queued':
+        _clipboardSends[key] = ClipboardSendState.queued;
+      case 'received':
+        _notices.add('$name에서 받은 텍스트를 클립보드에 복사했습니다.');
+      case 'finished' when status == 0:
+        _clipboardSends.remove(key);
+        _notices.add('$name에 클립보드를 보냈습니다.');
+      case 'finished' when status == 7:
+        _clipboardSends.remove(key);
+        _notices.add('$name에서 앱을 열면 받은 텍스트가 클립보드에 복사됩니다.');
+      default:
+        _clipboardSends.remove(key);
+        _reportError(switch (event['result']) {
+          'empty' => '이 기기의 클립보드가 비어 있습니다.',
+          'notText' => '이 기기의 클립보드에 텍스트가 없습니다.',
+          'tooLarge' => '클립보드 텍스트는 60,000바이트까지 보낼 수 있습니다.',
+          'readDenied' => '이 기기의 클립보드를 읽을 수 없습니다.',
+          'storageError' => '보낼 클립보드 텍스트를 저장하지 못했습니다.',
+          'expired' => '$name와(과) 24시간 안에 연결되지 않아 클립보드 전송이 만료되었습니다.',
+          'unpaired' => '$name와(과) 다시 페어링해 주세요.',
+          _ when status == 1 || status == 2 => '$name의 앱을 업데이트해야 클립보드를 보낼 수 있습니다.',
+          _ when status == 5 => '$name에서 클립보드 받기를 꺼 두었습니다.',
+          _ when status == 1001 => '$name에서 클립보드 수신을 확인하지 못했습니다.',
+          _ => '$name에 클립보드를 보내지 못했습니다.',
+        });
     }
-    notifyListeners();
   }
-
-  static String _clipboardFailure(String name, String result, int? status) => switch (result) {
-    'empty' => '$name의 클립보드가 비어 있습니다.',
-    'notText' => '$name의 클립보드에 텍스트가 없습니다.',
-    'unavailable' => '$name에서 앱을 열어야 클립보드를 가져올 수 있습니다.',
-    'denied' => '$name에서 클립보드 공유를 허용하지 않았습니다.',
-    'tooLarge' => '$name의 클립보드 내용이 너무 깁니다.',
-    'timeout' => '$name에서 응답이 없습니다.',
-    // NO_RECEIVER/UNSUPPORTED: an app version without /clipboard.
-    _ when status == 1 || status == 2 => '$name의 앱이 클립보드 가져오기를 지원하지 않습니다. 앱을 업데이트해 주세요.',
-    _ when status == 1000 => '$name와(과) 연결되어 있지 않습니다.',
-    _ => '$name의 클립보드를 가져오지 못했습니다.',
-  };
 
   /// Presses [op] on [deviceId]'s active media player, or asks whether it's playing
   /// (`mediaControl` events). One command at a time per peer.
@@ -1632,6 +1644,7 @@ class BleAppController extends ChangeNotifier {
   /// key, so it's no longer connected automatically, and drops every link. An
   /// OS-level pairing stays; only the system Bluetooth settings can remove it.
   Future<void> removeDevice(String deviceId) async {
+    _clipboardSends.remove(_clipboardKey(deviceId));
     registeredDevices.removeWhere((d) => d.identifier == deviceId);
     connectedDeviceIds.remove(deviceId);
     if (_pairingLostDeviceIds.remove(deviceId)) {
@@ -1857,7 +1870,7 @@ class BleAppController extends ChangeNotifier {
         break;
       case 'clipboard':
         if (event['deviceId'] case final String id) {
-          unawaited(_onClipboard(id, event));
+          _onClipboard(id, event);
         }
         break;
       case 'fileTransfer':
@@ -1868,11 +1881,6 @@ class BleAppController extends ChangeNotifier {
       case 'mediaControl':
         if (event['deviceId'] case final String id) {
           _onMediaControl(id, event);
-        }
-        break;
-      case 'clipboardShared':
-        if (event['deviceId'] case final String id) {
-          _notices.add('${_displayName(id)}에 클립보드를 보냈습니다.');
         }
         break;
       case 'log':
@@ -2203,13 +2211,7 @@ class MediaControlState {
   MediaOp? pending;
 }
 
-enum ClipboardRequestState {
-  /// Sent; no answer yet.
-  requesting,
-
-  /// The peer's app couldn't read its clipboard yet and asked its user.
-  waiting,
-}
+enum ClipboardSendState { sending, queued }
 
 enum LinkState {
   disconnected,

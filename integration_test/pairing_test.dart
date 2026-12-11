@@ -13,8 +13,8 @@
 // - MODE=setup: only turn on advertising and scanning and set the name. With
 //   --keep-app-running the app then stays up for steps driven from the peer.
 // - MODE=remove: delete the peer from its page (UNPAIR).
-// - MODE=clipboard: take the peer's clipboard (클립보드 가져오기) and print it; with
-//   EXPECT_CLIP, check it.
+// - MODE=clipboard: send this phone's clipboard (클립보드 보내기).
+// - MODE=receiveClipboard: wait until this phone copies incoming text, then check EXPECT_CLIP.
 // - MODE=sendFile: send the peer a file of FILE_SIZE bytes (default 100,000) and print
 //   how long it took; the peer's user approves it.
 // - MODE=receiveFile: approve the next file the peer sends, wait until it's received,
@@ -26,7 +26,7 @@
 //   starting the app reported no advertising error.
 // CENTRAL=false turns scanning off on this phone, so the peer connects to it as
 // central (this phone is the peripheral; the default lets either side connect).
-// CLIP_TEXT puts that text into this phone's clipboard first, for the peer to take.
+// CLIP_TEXT puts that text into this phone's clipboard before sending it.
 // DEVICE_NAME (iOS) sets the name peers see. The phones must already be paired at the
 // OS level, or the system pairing dialogs need a person. LIVE_MINUTES keeps the app
 // drawing afterwards (a finished test's UI is frozen), to watch it while the other
@@ -88,9 +88,15 @@ void main() {
       await pumpUntilFound(tester, peer);
       await tester.tap(peer.first);
       await tester.pumpAndSettle();
-      await pumpUntilFound(tester, find.text('상대 기기의 클립보드를 이 기기에 복사합니다'));
-      await tester.tap(find.text('클립보드 가져오기'));
-      await pumpUntilFound(tester, find.textContaining('클립보드를 가져왔습니다'), timeout: const Duration(seconds: 70));
+      await tester.tap(find.text('클립보드 보내기'));
+      await pumpUntilFound(tester, find.textContaining(RegExp(
+        '클립보드를 보냈습니다|받은 텍스트가 클립보드에 복사됩니다',
+      )), timeout: const Duration(seconds: 70));
+      return stayLive(tester);
+    }
+    if (_mode == 'receiveClipboard') {
+      await pumpUntilFound(tester, find.textContaining('받은 텍스트를 클립보드에 복사했습니다'),
+          timeout: const Duration(seconds: 100));
       final copied = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
       debugPrint('[clipboard] $copied');
       if (_expectClip.isNotEmpty) {

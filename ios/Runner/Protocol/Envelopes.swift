@@ -16,6 +16,7 @@ enum DeliveryStatus {
   static let busy = 4
   static let denied = 5
   static let malformed = 6
+  static let deferred = 7 // Accepted for copying when the app becomes active.
   static let error = 255
   /// Not sent before the TTL ran out; safe to retry.
   static let expiredNotSent = 1000

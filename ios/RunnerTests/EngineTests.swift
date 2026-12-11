@@ -244,27 +244,27 @@ final class EngineTests: XCTestCase {
   }
 
   func testAReplyReachesThePeerEvenIfItsCapsDontListThePath() {
-    // A asks for B's clipboard but doesn't offer its own.
+    // B can answer a request even when A doesn't advertise the request path.
     a.caps = Capabilities(builtins: [], apps: [testApp])
-    b.caps = Capabilities(builtins: [ClipboardMessage.path], apps: [testApp])
+    b.caps = Capabilities(builtins: ["/sample"], apps: [testApp])
     pair()
 
     var request: [Int] = []
-    a.engine.send(peerId: b.peerId, path: ClipboardMessage.path, payload: ClipboardMessage.request(), replyTo: 0, ttlMs: 0, app: nil) {
+    a.engine.send(peerId: b.peerId, path: "/sample", payload: Data([0]), replyTo: 0, ttlMs: 0, app: nil) {
       request.append($0)
     }
     settle()
     guard let asked = b.delivered.first else { return XCTFail("no request") }
     var reply: [Int] = []
     b.engine.send(
-      peerId: a.peerId, path: ClipboardMessage.path, payload: ClipboardMessage.replyWithText("hi"), replyTo: asked.msgId,
+      peerId: a.peerId, path: "/sample", payload: Data("hi".utf8), replyTo: asked.msgId,
       ttlMs: 0, app: nil
     ) { reply.append($0) }
     settle()
 
     XCTAssertEqual(request, [DeliveryStatus.ok])
     XCTAssertEqual(reply, [DeliveryStatus.ok])
-    XCTAssertEqual(a.delivered.first.flatMap { ClipboardMessage.decodeReply($0.payload) }?.text, "hi")
+    XCTAssertEqual(a.delivered.first?.payload, Data("hi".utf8))
     XCTAssertEqual(a.delivered.first?.replyTo, asked.msgId)
   }
 

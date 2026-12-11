@@ -2,47 +2,33 @@ package com.rouddy.bluetooth_communicator.bluetooth_communicator.protocol
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ClipboardMessageTest {
     @Test
-    fun `the request asks for the text`() {
-        assertArrayEquals(byteArrayOf(0), ClipboardMessage.request())
-        assertTrue(ClipboardMessage.isGetText(ClipboardMessage.request()))
-        assertFalse(ClipboardMessage.isGetText(byteArrayOf(1)))
-        assertFalse(ClipboardMessage.isGetText(byteArrayOf()))
+    fun `a push carries UTF-8 text after its opcode`() {
+        val text = "복사한 텍스트"
+        val payload = ClipboardMessage.push(text.toByteArray())
+        assertArrayEquals(byteArrayOf(1) + text.toByteArray(), payload)
+        assertEquals(text, ClipboardMessage.decodeText(payload))
     }
 
     @Test
-    fun `a reply carries the text after its result`() {
-        val reply = ClipboardMessage.decodeReply(ClipboardMessage.replyWithText("복사한 텍스트"))!!
-        assertEquals(ClipboardMessage.OK, reply.result)
-        assertEquals("복사한 텍스트", reply.text)
-    }
-
-    @Test
-    fun `no text, or too much, is answered without it`() {
-        assertEquals(ClipboardMessage.EMPTY, ClipboardMessage.decodeReply(ClipboardMessage.replyWithText(null))!!.result)
-        assertEquals(ClipboardMessage.EMPTY, ClipboardMessage.decodeReply(ClipboardMessage.replyWithText(""))!!.result)
-        val tooLarge = ClipboardMessage.decodeReply(ClipboardMessage.replyWithText("가".repeat(20_001)))!!
-        assertEquals(ClipboardMessage.TOO_LARGE, tooLarge.result)
-        assertNull(tooLarge.text)
-        assertEquals(ClipboardMessage.OK, ClipboardMessage.decodeReply(ClipboardMessage.replyWithText("가".repeat(20_000)))!!.result)
-    }
-
-    @Test
-    fun `the longest text still fits one message`() {
-        val payload = ClipboardMessage.replyWithText("a".repeat(ClipboardMessage.MAX_TEXT_BYTES))
-        val envelope = Envelope.encode(Envelope.Data(1, Envelope.FLAG_REPLY, ClipboardMessage.PATH, 1, payload))
+    fun `the longest supported text fits in one message`() {
+        val text = "가".repeat(20_000)
+        val payload = ClipboardMessage.push(text.toByteArray())
+        assertEquals(text, ClipboardMessage.decodeText(payload))
+        val envelope = Envelope.encode(Envelope.Data(1, Envelope.FLAG_ACK_REQ, ClipboardMessage.PATH, 0, payload))
         assertTrue(envelope.size + ProtocolEngine.SEALED_OVERHEAD <= MAX_MESSAGE_SIZE)
+        assertNull(ClipboardMessage.decodeText(ClipboardMessage.push((text + "a").toByteArray())))
     }
 
     @Test
-    fun `an empty reply is malformed`() {
-        assertNull(ClipboardMessage.decodeReply(byteArrayOf()))
-        assertEquals("waiting", ClipboardMessage.resultName(ClipboardMessage.WAITING))
+    fun `empty text invalid UTF-8 and old requests are rejected`() {
+        assertNull(ClipboardMessage.decodeText(byteArrayOf(1)))
+        assertNull(ClipboardMessage.decodeText(byteArrayOf(1, -1)))
+        assertNull(ClipboardMessage.decodeText(byteArrayOf(0)))
     }
 }

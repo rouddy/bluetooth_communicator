@@ -6,207 +6,165 @@ final class ClipboardShareTests: XCTestCase {
   private final class Host: ClipboardShareHost {
     var clipboardSharingEnabled = true
     var clipboardAppIsActive = false
-    var notifications: [(id: String, done: (Bool) -> Void)] = []
-    var visibleNotifications: Set<String> = []
-    var replies: [(peerId: PeerId, requestId: UInt32, payload: Data)] = []
-    var readCount = 0
-    var deferRead = false
-    var reads: [(Data) -> Void] = []
+    var connected = false
+    var notifications: [(id: String, done: () -> Void)] = []
+    var cancelled: [String] = []
+    var writes: [String] = []
+    var sent: [(msgId: UInt32, text: String, done: (Int) -> Void)] = []
+    var results: [String] = []
 
-    func notifyClipboardRequest(peerId: PeerId, identifier: String, done: @escaping (Bool) -> Void) {
+    func notifyClipboardReceived(peerId: PeerId, identifier: String, done: @escaping () -> Void) {
       notifications.append((identifier, done))
     }
 
-    func completeNotification(posted: Bool = true) {
-      let notification = notifications.removeFirst()
-      if posted { visibleNotifications.insert(notification.id) }
-      notification.done(posted)
-    }
-
     func cancelClipboardNotification(_ identifier: String) {
-      visibleNotifications.remove(identifier)
+      cancelled.append(identifier)
     }
 
-    func readClipboard(_ done: @escaping (Data) -> Void) {
-      readCount += 1
-      if deferRead {
-        reads.append(done)
-      } else {
-        done(ClipboardMessage.replyWithText("복사한 내용"))
-      }
+    func writeClipboard(_ text: String) {
+      writes.append(text)
     }
 
-    func replyClipboard(peerId: PeerId, requestId: UInt32, payload: Data) {
-      replies.append((peerId, requestId, payload))
+    func clipboardIsConnected(_ peerId: PeerId) -> Bool { connected }
+
+    func transmitClipboard(peerId: PeerId, msgId: UInt32, text: String, ttlMs: Int64, done: @escaping (Int) -> Void) {
+      sent.append((msgId, text, done))
     }
 
-    var results: [Int] { replies.compactMap { ClipboardMessage.decodeReply($0.payload)?.result } }
-  }
-
-  /// Simulates suspension: monotonic time advances without running scheduled callbacks.
-  private final class SuspendedScheduler: EngineScheduler {
-    private let timers = FakeScheduler()
-    var time: Int64 = 0
-    func now() -> Int64 { time }
-    func schedule(_ delayMs: Int64, _ action: @escaping () -> Void) -> Cancellable {
-      timers.schedule(delayMs, action)
+    func emitClipboard(peerId: PeerId, result: String, status: Int?) {
+      results.append(result)
     }
   }
 
   private let peer = PeerId(Data(repeating: 1, count: PeerId.size))
 
-  private func request(_ share: ClipboardShare, peerId: PeerId? = nil, id: UInt32 = 1) {
-    let data = DataEnvelope(
-      msgId: id, flags: Envelope.flagAckReq, path: ClipboardMessage.path, replyTo: 0,
-      payload: ClipboardMessage.request())
-    var ack: Int?
-    share.onRequest(peerId: peerId ?? peer, data: data) { ack = $0 }
-    XCTAssertEqual(ack, DeliveryStatus.ok)
+  private func directory() -> URL {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+    return url
   }
 
-  func testBackgroundRequestWaitsUntilTheAppBecomesActive() {
-    let host = Host()
-    let scheduler = FakeScheduler()
-    let share = ClipboardShare(host: host, scheduler: scheduler)
-    request(share)
-    XCTAssertTrue(host.replies.isEmpty)
-    XCTAssertEqual(host.readCount, 0)
-    host.completeNotification()
-    XCTAssertEqual(host.results, [ClipboardMessage.waiting])
-    XCTAssertEqual(host.visibleNotifications.count, 1)
-
-    share.appDidBecomeActive()
-    XCTAssertEqual(host.readCount, 0)
-    host.clipboardAppIsActive = true
-    share.appDidBecomeActive()
-    share.appDidBecomeActive()
-    XCTAssertEqual(host.results, [ClipboardMessage.waiting, ClipboardMessage.ok])
-    XCTAssertEqual(host.replies.map { $0.requestId }, [1, 1])
-    XCTAssertEqual(ClipboardMessage.decodeReply(host.replies.last!.payload)?.text, "복사한 내용")
-    XCTAssertEqual(host.readCount, 1)
-    XCTAssertTrue(host.visibleNotifications.isEmpty)
-    scheduler.advance(60_000)
-    XCTAssertEqual(host.replies.count, 2)
+  private func receive(_ share: ClipboardShare, _ text: String = "복사한 내용", id: UInt32 = 1) -> Int? {
+    let data = DataEnvelope(msgId: id, flags: Envelope.flagAckReq, path: ClipboardMessage.path, replyTo: 0,
+                            payload: ClipboardMessage.push(text))
+    var status: Int?
+    share.receive(peerId: peer, data: data) { status = $0 }
+    return status
   }
 
-  func testForegroundRequestReadsWithoutPostingANotification() {
+  func testActiveReceiverCopiesImmediatelyAndDoesNotNotify() {
     let host = Host()
     host.clipboardAppIsActive = true
-    let share = ClipboardShare(host: host, scheduler: FakeScheduler())
-    request(share)
-    XCTAssertEqual(host.results, [ClipboardMessage.ok])
+    let share = ClipboardShare(host: host, scheduler: FakeScheduler(), directory: directory())
+    XCTAssertEqual(receive(share), DeliveryStatus.ok)
+    XCTAssertEqual(host.writes, ["복사한 내용"])
     XCTAssertTrue(host.notifications.isEmpty)
   }
 
-  func testMissingNotificationPermissionEndsTheRequestWithoutReading() {
+  func testInactiveReceiverRestoresAndCopiesLatestTextOnlyOnce() {
     let host = Host()
-    let share = ClipboardShare(host: host, scheduler: FakeScheduler())
-    request(share)
-    host.completeNotification(posted: false)
+    let url = directory()
+    let share = ClipboardShare(host: host, scheduler: FakeScheduler(), directory: url)
+    XCTAssertEqual(receive(share), DeliveryStatus.deferred)
+    XCTAssertEqual(receive(share, "새 텍스트", id: 2), DeliveryStatus.deferred)
+    XCTAssertTrue(host.writes.isEmpty)
+    XCTAssertEqual(host.cancelled, [host.notifications[0].id])
+
+    let restored = ClipboardShare(host: host, scheduler: FakeScheduler(), directory: url)
     host.clipboardAppIsActive = true
-    share.appDidBecomeActive()
-    XCTAssertEqual(host.results, [ClipboardMessage.unavailable])
-    XCTAssertEqual(host.readCount, 0)
+    restored.appDidBecomeActive()
+    restored.appDidBecomeActive()
+    host.notifications[1].done()
+    XCTAssertEqual(host.writes, ["새 텍스트"])
+    XCTAssertTrue(host.cancelled.contains(host.notifications[1].id))
   }
 
-  func testTimedOutRequestRemovesItsNotificationAndCannotReadLater() {
+  func testDisablingReceivingDiscardsThePendingClipboard() {
     let host = Host()
-    let scheduler = FakeScheduler()
-    let share = ClipboardShare(host: host, scheduler: scheduler)
-    request(share)
-    host.completeNotification()
-    scheduler.advance(ClipboardShare.waitForUserMs)
-    XCTAssertEqual(host.results, [ClipboardMessage.waiting, ClipboardMessage.unavailable])
-    XCTAssertTrue(host.visibleNotifications.isEmpty)
-    host.clipboardAppIsActive = true
-    share.appDidBecomeActive()
-    XCTAssertEqual(host.readCount, 0)
-  }
-
-  func testActivationChecksTheDeadlineEvenWhenTheTimerWasSuspended() {
-    let host = Host()
-    let scheduler = SuspendedScheduler()
-    let share = ClipboardShare(host: host, scheduler: scheduler)
-    request(share)
-    host.completeNotification()
-    scheduler.time = ClipboardShare.waitForUserMs
-    host.clipboardAppIsActive = true
-    share.appDidBecomeActive()
-    XCTAssertEqual(host.results, [ClipboardMessage.waiting, ClipboardMessage.unavailable])
-    XCTAssertEqual(host.readCount, 0)
-    XCTAssertTrue(host.visibleNotifications.isEmpty)
-  }
-
-  func testActivationBeforeNotificationCompletionDoesNotLeaveAStaleAlert() {
-    let host = Host()
-    let share = ClipboardShare(host: host, scheduler: FakeScheduler())
-    request(share)
-    host.clipboardAppIsActive = true
-    share.appDidBecomeActive()
-    host.completeNotification()
-    XCTAssertEqual(host.results, [ClipboardMessage.ok])
-    XCTAssertEqual(host.readCount, 1)
-    XCTAssertTrue(host.visibleNotifications.isEmpty)
-  }
-
-  func testTurningSharingOffCancelsAReadAwaitingPastePermission() {
-    let host = Host()
-    host.clipboardAppIsActive = true
-    host.deferRead = true
-    let share = ClipboardShare(host: host, scheduler: FakeScheduler())
-    request(share)
+    let share = ClipboardShare(host: host, scheduler: FakeScheduler(), directory: directory())
+    XCTAssertEqual(receive(share), DeliveryStatus.deferred)
     host.clipboardSharingEnabled = false
     share.sharingChanged()
-    host.reads.removeFirst()(ClipboardMessage.replyWithText("공유하면 안 되는 내용"))
-    XCTAssertEqual(host.results, [ClipboardMessage.denied])
-    XCTAssertNil(ClipboardMessage.decodeReply(host.replies[0].payload)?.text)
+    XCTAssertEqual(receive(share, id: 2), DeliveryStatus.denied)
+    host.clipboardAppIsActive = true
+    share.appDidBecomeActive()
+    XCTAssertTrue(host.writes.isEmpty)
   }
 
-  func testUnpairingCancelsTheRequestWhileItsNotificationIsBeingPosted() {
+  func testOfflineSendSurvivesRestartUsesLatestTextAndClearsOnAck() {
     let host = Host()
-    let share = ClipboardShare(host: host, scheduler: FakeScheduler())
-    request(share)
+    let url = directory()
+    let share = ClipboardShare(host: host, scheduler: FakeScheduler(), directory: url)
+    share.enqueue(peerId: peer, msgId: 1, text: "old")
+    share.enqueue(peerId: peer, msgId: 2, text: "new")
+    XCTAssertTrue(host.sent.isEmpty)
+    XCTAssertEqual(host.results, ["queued", "queued"])
+
+    let restored = ClipboardShare(host: host, scheduler: FakeScheduler(), directory: url)
+    host.connected = true
+    restored.replay(peer)
+    restored.replay(peer)
+    XCTAssertEqual(host.sent.map { $0.msgId }, [2])
+    XCTAssertEqual(host.sent.map { $0.text }, ["new"])
+    host.sent[0].done(DeliveryStatus.deferred)
+
+    restored.replay(peer)
+    XCTAssertEqual(host.sent.count, 1)
+    XCTAssertEqual(host.results.last, "finished")
+  }
+
+  func testAnAttemptThatNeverWentOutWaitsForTheNextConnection() {
+    let host = Host()
+    let share = ClipboardShare(host: host, scheduler: FakeScheduler(), directory: directory())
+    host.connected = true
+    share.enqueue(peerId: peer, msgId: 3, text: "retry")
+    host.connected = false
+    host.sent[0].done(DeliveryStatus.expiredNotSent)
+    XCTAssertEqual(host.results.last, "queued")
+
+    host.connected = true
+    share.replay(peer)
+    XCTAssertEqual(host.sent.map { $0.msgId }, [3, 3])
+    host.sent[1].done(DeliveryStatus.expiredUnconfirmed)
+    share.replay(peer)
+    XCTAssertEqual(host.sent.count, 2)
+  }
+
+  func testExpiredTextIsDiscardedOnActivationAndReconnect() throws {
+    let host = Host()
+    let url = directory()
+    let share = ClipboardShare(host: host, scheduler: FakeScheduler(), directory: url)
+    share.enqueue(peerId: peer, msgId: 1, text: "outgoing")
+    XCTAssertEqual(receive(share), DeliveryStatus.deferred)
+    // Model a process returning after the deadline without having run its expiry timers.
+    for file in try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil) {
+      var pending = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+      pending["expiresAt"] = 0
+      try JSONSerialization.data(withJSONObject: pending).write(to: file)
+    }
+
+    let restored = ClipboardShare(host: host, scheduler: FakeScheduler(), directory: url)
+    host.clipboardAppIsActive = true
+    host.connected = true
+    restored.appDidBecomeActive()
+    restored.replay(peer)
+    XCTAssertTrue(host.writes.isEmpty)
+    XCTAssertTrue(host.sent.isEmpty)
+    XCTAssertEqual(host.results.last, "expired")
+  }
+
+  func testUnpairingDiscardsBothDirections() {
+    let host = Host()
+    let share = ClipboardShare(host: host, scheduler: FakeScheduler(), directory: directory())
+    share.enqueue(peerId: peer, msgId: 1, text: "outgoing")
+    XCTAssertEqual(receive(share), DeliveryStatus.deferred)
     share.peerRemoved(peer)
-    host.completeNotification()
-    host.clipboardAppIsActive = true
-    share.appDidBecomeActive()
-    XCTAssertTrue(host.replies.isEmpty)
-    XCTAssertTrue(host.visibleNotifications.isEmpty)
-    XCTAssertEqual(host.readCount, 0)
-  }
 
-  func testRequestsFromDifferentPeersKeepTheirOwnTimeouts() {
-    let host = Host()
-    let scheduler = FakeScheduler()
-    let share = ClipboardShare(host: host, scheduler: scheduler)
-    let other = PeerId(Data(repeating: 2, count: PeerId.size))
-    request(share)
-    host.completeNotification()
-    scheduler.advance(10_000)
-    request(share, peerId: other, id: 2)
-    host.completeNotification()
-    scheduler.advance(45_000)
     host.clipboardAppIsActive = true
+    host.connected = true
     share.appDidBecomeActive()
-    XCTAssertEqual(host.results, [ClipboardMessage.waiting, ClipboardMessage.waiting, ClipboardMessage.unavailable, ClipboardMessage.ok])
-    XCTAssertEqual(host.replies.last?.peerId, other)
-    XCTAssertEqual(host.replies.last?.requestId, 2)
-    XCTAssertEqual(host.readCount, 1)
-    XCTAssertTrue(host.visibleNotifications.isEmpty)
-  }
-
-  func testAReplacementRequestDoesNotReceiveThePreviousRequestsCallbacks() {
-    let host = Host()
-    let share = ClipboardShare(host: host, scheduler: FakeScheduler())
-    request(share)
-    request(share, id: 2)
-    host.completeNotification()
-    XCTAssertTrue(host.visibleNotifications.isEmpty)
-    host.completeNotification()
-    host.clipboardAppIsActive = true
-    share.appDidBecomeActive()
-    XCTAssertEqual(host.results, [ClipboardMessage.unavailable, ClipboardMessage.waiting, ClipboardMessage.ok])
-    XCTAssertEqual(host.replies.map { $0.requestId }, [1, 2, 2])
-    XCTAssertTrue(host.visibleNotifications.isEmpty)
+    share.replay(peer)
+    XCTAssertTrue(host.writes.isEmpty)
+    XCTAssertTrue(host.sent.isEmpty)
   }
 }

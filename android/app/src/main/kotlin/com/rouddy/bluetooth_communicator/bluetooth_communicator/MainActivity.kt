@@ -79,12 +79,12 @@ class MainActivity : FlutterActivity() {
                         )
                         result.success(null)
                     }
-                    "requestClipboard" -> {
+                    "sendClipboard" -> {
                         val deviceId = call.argument<String>("deviceId")
                         if (deviceId == null) {
                             result.error("BAD_ARGS", "deviceId is required", null)
                         } else {
-                            BleRuntime.post { ClipboardShare.request(deviceId) }
+                            ClipboardShare.send(deviceId, hasWindowFocus())
                             result.success(null)
                         }
                     }
@@ -254,16 +254,6 @@ class MainActivity : FlutterActivity() {
                 }
             }
             else -> super.onActivityResult(requestCode, resultCode, data)
-        }
-    }
-
-    // Clipboard requests that arrived while the app wasn't on screen wait for this
-    // (ClipboardShare): only the focused app may read the clipboard.
-    override fun onWindowFocusChanged(hasFocus: Boolean) {
-        super.onWindowFocusChanged(hasFocus)
-        BleEventBus.appHasFocus = hasFocus
-        if (hasFocus) {
-            BleRuntime.post { ClipboardShare.onFocus() }
         }
     }
 

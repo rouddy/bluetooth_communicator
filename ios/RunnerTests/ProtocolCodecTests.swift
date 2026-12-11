@@ -122,18 +122,15 @@ final class ProtocolCodecTests: XCTestCase {
     XCTAssertNil(Crypto.ecdh(alice, peerPublicKey: Data(count: 65)))
   }
 
-  func testClipboardRepliesCarryTheTextAfterTheirResult() {
-    XCTAssertEqual(ClipboardMessage.request(), Data([0]))
-    XCTAssertTrue(ClipboardMessage.isGetText(ClipboardMessage.request()))
-    XCTAssertFalse(ClipboardMessage.isGetText(Data([1])))
-    let reply = ClipboardMessage.decodeReply(ClipboardMessage.replyWithText("복사한 텍스트"))
-    XCTAssertEqual(reply?.result, ClipboardMessage.ok)
-    XCTAssertEqual(reply?.text, "복사한 텍스트")
-    XCTAssertEqual(ClipboardMessage.decodeReply(ClipboardMessage.replyWithText(nil))?.result, ClipboardMessage.empty)
-    XCTAssertEqual(
-      ClipboardMessage.decodeReply(ClipboardMessage.replyWithText(String(repeating: "가", count: 20_001)))?.result,
-      ClipboardMessage.tooLarge)
-    XCTAssertNil(ClipboardMessage.decodeReply(Data()))
+  func testClipboardPushTextLimitsAndEncoding() {
+    let text = "복사한 텍스트"
+    XCTAssertEqual(ClipboardMessage.push(text), Data([1]) + Data(text.utf8))
+    XCTAssertEqual(ClipboardMessage.decodeText(ClipboardMessage.push(text)), text)
+    XCTAssertEqual(ClipboardMessage.decodeText(ClipboardMessage.push(String(repeating: "가", count: 20_000)))?.utf8.count, 60_000)
+    XCTAssertNil(ClipboardMessage.decodeText(ClipboardMessage.push(String(repeating: "가", count: 20_001))))
+    XCTAssertNil(ClipboardMessage.decodeText(Data([1])))
+    XCTAssertNil(ClipboardMessage.decodeText(Data([1, 0xff])))
+    XCTAssertNil(ClipboardMessage.decodeText(Data([0])))
   }
 
   func testReplayWindowTakesNewAndOutOfOrderCountersOnce() {

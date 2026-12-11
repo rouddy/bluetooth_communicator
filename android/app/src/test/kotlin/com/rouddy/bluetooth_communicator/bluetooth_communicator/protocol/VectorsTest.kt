@@ -103,10 +103,11 @@ class VectorsTest {
             "ack" to Envelope.Ack(41, DeliveryStatus.NO_RECEIVER),
             "caps" to Envelope.Caps(9, listOf("/control/media"), listOf(app)),
             "unpair" to Envelope.Unpair(10),
-            "clipboardRequest" to Envelope.Data(12, Envelope.FLAG_ACK_REQ, ClipboardMessage.PATH, 0, ClipboardMessage.request()),
-            "clipboardReply" to Envelope.Data(
-                13, Envelope.FLAG_REPLY, ClipboardMessage.PATH, 12, ClipboardMessage.replyWithText("복사한 텍스트")
+            "clipboardPush" to Envelope.Data(
+                12, Envelope.FLAG_ACK_REQ, ClipboardMessage.PATH, 0,
+                ClipboardMessage.push("복사한 텍스트".toByteArray())
             ),
+            "clipboardDeferred" to Envelope.Ack(12, DeliveryStatus.DEFERRED),
             "fileOffer" to Envelope.Data(
                 20, Envelope.FLAG_ACK_REQ, FileMessage.PATH, 0, FileMessage.offer(40_000, "사진.jpg", "image/jpeg")
             ),

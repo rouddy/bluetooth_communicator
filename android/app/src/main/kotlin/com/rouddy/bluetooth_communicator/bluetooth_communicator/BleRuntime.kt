@@ -136,6 +136,7 @@ object BleRuntime : EngineHost {
         engine.connectedSessions().forEach(::onDartEvent)
         BleEventBus.emit(peersEvent())
         engine.pendingApprovals().forEach(::onDartEvent)
+        ClipboardShare.replay()
         FileShare.replay()
         BleEventBus.emit(registry.appsEvent())
     }
@@ -182,11 +183,7 @@ object BleRuntime : EngineHost {
     override fun deliver(peerId: PeerId, data: Envelope.Data, done: (Int) -> Unit) {
         val target = router
         when {
-            data.path == ClipboardMessage.PATH && data.isReply -> {
-                ClipboardShare.onReply(data)
-                done(DeliveryStatus.OK)
-            }
-            data.path == ClipboardMessage.PATH -> ClipboardShare.onRequest(peerId, data, done)
+            data.path == ClipboardMessage.PATH -> ClipboardShare.receive(peerId, data, done)
             data.path == FileMessage.PATH && data.isReply -> {
                 FileShare.transfers.onReply(peerId, data)
                 done(DeliveryStatus.OK)
@@ -218,8 +215,14 @@ object BleRuntime : EngineHost {
         when (event) {
             is EngineEvent.PairingRequest -> notifyPairing(event)
             is EngineEvent.PairingResult -> cancelPairingNotification(event.deviceId)
-            is EngineEvent.PeerUnpaired -> FileShare.transfers.peerRemoved(event.peerId)
-            is EngineEvent.Connected -> TcpLinks.onSessionStarted(event.peerId)
+            is EngineEvent.PeerUnpaired -> {
+                ClipboardShare.peerRemoved(event.peerId)
+                FileShare.transfers.peerRemoved(event.peerId)
+            }
+            is EngineEvent.Connected -> {
+                ClipboardShare.connected(event.peerId)
+                TcpLinks.onSessionStarted(event.peerId)
+            }
             is EngineEvent.Disconnected -> TcpLinks.onSessionsChanged()
             else -> Unit
         }

@@ -529,6 +529,7 @@ class BluetoothBackgroundService : Service(), BleTransport {
         }
         var remaining = peers.size
         peers.forEach { peer ->
+            ClipboardShare.peerRemoved(peer.peerId)
             FileShare.transfers.peerRemoved(peer.peerId)
             engine.removePeer(peer.peerId) {
                 remaining--

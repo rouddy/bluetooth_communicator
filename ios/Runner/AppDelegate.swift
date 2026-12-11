@@ -65,9 +65,9 @@ import UserNotifications
         let args = call.arguments as? [String: Any]
         self.bleManager.respondPairing(args?["deviceId"] as? String, accept: (args?["accept"] as? Bool) ?? false)
         result(nil)
-      case "requestClipboard":
+      case "sendClipboard":
         let args = call.arguments as? [String: Any]
-        self.bleManager.requestClipboard(args?["deviceId"] as? String)
+        self.bleManager.sendClipboard(args?["deviceId"] as? String)
         result(nil)
       case "controlMedia":
         let args = call.arguments as? [String: Any]
@@ -161,7 +161,10 @@ final class IOSBleBackgroundManager: NSObject, FlutterStreamHandler, EngineHost,
   private let store = IOSPeerStore()
   private let scheduler = MainQueueScheduler()
   private lazy var engine = ProtocolEngine(host: self, store: store, scheduler: scheduler)
-  private lazy var clipboardShare = ClipboardShare(host: self, scheduler: scheduler)
+  private lazy var clipboardShare = ClipboardShare(
+    host: self, scheduler: scheduler,
+    directory: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+      .appendingPathComponent("ClipboardTransfers", isDirectory: true))
   /// File transfer (`/file`): the `sendFile`/`respondFile`/… methods and `fileTransfer` events.
   private(set) lazy var files = FileShare(
     engine: engine, scheduler: scheduler,
@@ -248,10 +251,10 @@ final class IOSBleBackgroundManager: NSObject, FlutterStreamHandler, EngineHost,
     // The chat's undelivered messages; the chat is gone.
     prefs.removeObject(forKey: "pending_messages")
     NotificationCenter.default.addObserver(
-      self, selector: #selector(resumeClipboardRequests), name: UIScene.didActivateNotification, object: nil)
+      self, selector: #selector(applyReceivedClipboard), name: UIScene.didActivateNotification, object: nil)
   }
 
-  @objc private func resumeClipboardRequests() {
+  @objc private func applyReceivedClipboard() {
     // Let UIApplication finish updating applicationState for the activated scene.
     DispatchQueue.main.async { [weak self] in self?.clipboardShare.appDidBecomeActive() }
   }
@@ -283,6 +286,7 @@ final class IOSBleBackgroundManager: NSObject, FlutterStreamHandler, EngineHost,
     engine.connectedSessions().forEach(emitDartEvent)
     emitPeers()
     engine.pendingApprovals().forEach(emitDartEvent)
+    store.peers().filter { $0.state == .paired }.forEach { clipboardShare.replay($0.peerId) }
     files.replay()
     emitStatus()
   }
@@ -572,12 +576,7 @@ final class IOSBleBackgroundManager: NSObject, FlutterStreamHandler, EngineHost,
       return
     }
     if data.path == ClipboardMessage.path {
-      if data.isReply {
-        onClipboardReply(data)
-        done(DeliveryStatus.ok)
-      } else {
-        onClipboardRequest(peerId: peerId, data: data, done: done)
-      }
+      clipboardShare.receive(peerId: peerId, data: data, done: done)
       return
     }
     // iOS only sends media commands; a request gets UNSUPPORTED below.
@@ -664,12 +663,6 @@ final class IOSBleBackgroundManager: NSObject, FlutterStreamHandler, EngineHost,
   // MARK: - Clipboard (/clipboard, 10절)
 
   private let clipboardSharingKey = "rbc_clipboard_sharing"
-  /// How long our request waits for the final answer.
-  private let clipboardTimeoutMs: Int64 = 60_000
-  // Our requests waiting for the final answer, by msgId.
-  private var clipboardRequests: [UInt32: (deviceId: String, timeout: DispatchWorkItem)] = [:]
-
-  /// Whether peers may read this phone's clipboard (the 클립보드 공유 setting).
   private var clipboardSharing: Bool { prefs.object(forKey: clipboardSharingKey) as? Bool ?? true }
 
   func setClipboardSharing(_ enabled: Bool) {
@@ -686,65 +679,50 @@ final class IOSBleBackgroundManager: NSObject, FlutterStreamHandler, EngineHost,
     files.sendFile(peerId: peerId, path: path, result: result)
   }
 
-  /// Asks the peer at `deviceId` for its clipboard; answered by `clipboard` events.
-  func requestClipboard(_ deviceId: String?) {
+  func sendClipboard(_ deviceId: String?) {
     guard let deviceId else { return }
-    guard let peerId = peerId(forDevice: deviceId) else {
-      emitClipboard(deviceId, "failed", status: DeliveryStatus.expiredNotSent)
-      return
+    guard let peerId = peerId(forDevice: deviceId),
+      store.peers().contains(where: { $0.peerId == peerId && $0.state == .paired }) else {
+      return emit(type: "clipboard", payload: ["deviceId": deviceId, "result": "unpaired"])
     }
-    var msgId: UInt32 = 0
-    var failedEarly: Int?
-    msgId = engine.send(
-      peerId: peerId, path: ClipboardMessage.path, payload: ClipboardMessage.request(), replyTo: 0,
-      ttlMs: clipboardTimeoutMs, app: nil
-    ) { [weak self] status in
-      guard status != DeliveryStatus.ok else { return }
-      // A local failure can come before send returns the msgId.
-      if msgId == 0 {
-        failedEarly = status
-      } else if let self, let device = self.finishClipboard(msgId) {
-        self.emitClipboard(device, "failed", status: status)
+    guard clipboardAppIsActive else {
+      return emitClipboard(peerId: peerId, result: "readDenied", status: nil)
+    }
+    // The paste permission prompt can block the read. Keep it off the main queue.
+    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+      let board = UIPasteboard.general
+      let result: Result<String, ClipboardReadFailure>
+      if !board.hasStrings {
+        result = .failure(board.numberOfItems > 0 ? .notText : .empty)
+      } else if let text = board.string {
+        if text.isEmpty {
+          result = .failure(.empty)
+        } else if text.utf8.count > ClipboardMessage.maxTextBytes {
+          result = .failure(.tooLarge)
+        } else {
+          result = .success(text)
+        }
+      } else {
+        result = .failure(.readDenied)
+      }
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        guard self.store.peers().contains(where: { $0.peerId == peerId && $0.state == .paired }) else {
+          return self.emitClipboard(peerId: peerId, result: "unpaired", status: nil)
+        }
+        switch result {
+        case .success(let text):
+          self.clipboardShare.enqueue(peerId: peerId, msgId: self.store.nextMsgId(), text: text)
+        case .failure(let failure):
+          self.emitClipboard(peerId: peerId, result: failure.rawValue, status: nil)
+          self.clipboardShare.replay(peerId)
+        }
       }
     }
-    if let failedEarly {
-      emitClipboard(deviceId, "failed", status: failedEarly)
-      return
-    }
-    guard msgId != 0 else {
-      emitClipboard(deviceId, "failed", status: DeliveryStatus.malformed)
-      return
-    }
-    let id = msgId
-    let timeout = DispatchWorkItem { [weak self] in
-      guard let self, let device = self.finishClipboard(id) else { return }
-      self.emitClipboard(device, "timeout")
-    }
-    clipboardRequests[id] = (deviceId: deviceId, timeout: timeout)
-    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(Int(clipboardTimeoutMs)), execute: timeout)
   }
 
-  private func onClipboardReply(_ data: DataEnvelope) {
-    guard let request = clipboardRequests[data.replyTo], let reply = ClipboardMessage.decodeReply(data.payload) else {
-      return
-    }
-    if reply.result == ClipboardMessage.waiting {
-      emitClipboard(request.deviceId, "waiting")
-      return
-    }
-    _ = finishClipboard(data.replyTo)
-    emitClipboard(request.deviceId, ClipboardMessage.resultName(reply.result), text: reply.text)
-  }
-
-  /// Ends our request `msgId`; returns its device, or nil if it already ended.
-  private func finishClipboard(_ msgId: UInt32) -> String? {
-    guard let request = clipboardRequests.removeValue(forKey: msgId) else { return nil }
-    request.timeout.cancel()
-    return request.deviceId
-  }
-
-  private func onClipboardRequest(peerId: PeerId, data: DataEnvelope, done: @escaping (Int) -> Void) {
-    clipboardShare.onRequest(peerId: peerId, data: data, done: done)
+  private enum ClipboardReadFailure: String, Error {
+    case empty, notText, tooLarge, readDenied
   }
 
   // MARK: - ClipboardShareHost
@@ -752,29 +730,19 @@ final class IOSBleBackgroundManager: NSObject, FlutterStreamHandler, EngineHost,
   var clipboardSharingEnabled: Bool { clipboardSharing }
   var clipboardAppIsActive: Bool { UIApplication.shared.applicationState == .active }
 
-  func notifyClipboardRequest(peerId: PeerId, identifier: String, done: @escaping (Bool) -> Void) {
+  func writeClipboard(_ text: String) {
+    UIPasteboard.general.string = text
+  }
+
+  func notifyClipboardReceived(peerId: PeerId, identifier: String, done: @escaping () -> Void) {
     let center = UNUserNotificationCenter.current()
-    // initialize already asks for notification permission through files.replay().
-    // Don't leave the peer waiting when this phone cannot show the request.
-    center.getNotificationSettings { [weak self] settings in
-      DispatchQueue.main.async {
-        guard let self else { return done(false) }
-        switch settings.authorizationStatus {
-        case .authorized, .provisional, .ephemeral:
-          break
-        default:
-          return done(false)
-        }
-        guard !self.clipboardAppIsActive else { return done(false) }
-        let name = self.store.peers().first { $0.peerId == peerId }?.name ?? ""
-        let content = UNMutableNotificationContent()
-        content.title = "클립보드 요청: \(name.isEmpty ? self.deviceId(forPeer: peerId) : name)"
-        content.body = "눌러서 이 기기의 클립보드를 보냅니다"
-        content.sound = .default
-        center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil)) { error in
-          DispatchQueue.main.async { done(error == nil) }
-        }
-      }
+    let name = store.peers().first { $0.peerId == peerId }?.name ?? ""
+    let content = UNMutableNotificationContent()
+    content.title = "\(name.isEmpty ? deviceId(forPeer: peerId) : name)에서 클립보드를 보냈습니다"
+    content.body = "앱을 열면 받은 텍스트를 클립보드에 복사합니다"
+    content.sound = .default
+    center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil)) { _ in
+      DispatchQueue.main.async { done() }
     }
   }
 
@@ -784,39 +752,20 @@ final class IOSBleBackgroundManager: NSObject, FlutterStreamHandler, EngineHost,
     center.removeDeliveredNotifications(withIdentifiers: [identifier])
   }
 
-  func replyClipboard(peerId: PeerId, requestId: UInt32, payload: Data) {
-    let deviceId = deviceId(forPeer: peerId)
-    _ = engine.send(
-      peerId: peerId, path: ClipboardMessage.path, payload: payload, replyTo: requestId, ttlMs: 0, app: nil
-    ) { [weak self] status in
-      if status == DeliveryStatus.ok && ClipboardMessage.decodeReply(payload)?.result == ClipboardMessage.ok {
-        self?.emit(type: "clipboardShared", payload: ["deviceId": deviceId])
-      }
+  func clipboardIsConnected(_ peerId: PeerId) -> Bool {
+    engine.connectedSessions().contains {
+      if case .connected(_, let connectedPeer, _) = $0 { return connectedPeer == peerId }
+      return false
     }
   }
 
-  func readClipboard(_ done: @escaping (Data) -> Void) {
-    // Reading another app's content makes iOS ask the user to allow pasting, and the
-    // read waits for the answer; keep that off the main queue.
-    DispatchQueue.global(qos: .userInitiated).async {
-      let payload = IOSBleBackgroundManager.readPasteboard()
-      DispatchQueue.main.async { done(payload) }
-    }
+  func transmitClipboard(peerId: PeerId, msgId: UInt32, text: String, ttlMs: Int64, done: @escaping (Int) -> Void) {
+    _ = engine.send(peerId: peerId, path: ClipboardMessage.path, payload: ClipboardMessage.push(text),
+                    replyTo: 0, ttlMs: ttlMs, app: nil, msgId: msgId, callback: done)
   }
 
-  private static func readPasteboard() -> Data {
-    let board = UIPasteboard.general
-    guard board.hasStrings else {
-      return ClipboardMessage.reply(board.numberOfItems > 0 ? ClipboardMessage.notText : ClipboardMessage.empty)
-    }
-    // nil when the user didn't allow pasting.
-    guard let text = board.string else { return ClipboardMessage.reply(ClipboardMessage.denied) }
-    return ClipboardMessage.replyWithText(text)
-  }
-
-  private func emitClipboard(_ deviceId: String, _ result: String, text: String? = nil, status: Int? = nil) {
-    var payload: [String: Any] = ["deviceId": deviceId, "result": result]
-    payload["text"] = text
+  func emitClipboard(peerId: PeerId, result: String, status: Int?) {
+    var payload: [String: Any] = ["deviceId": deviceId(forPeer: peerId), "peerId": peerId.description, "result": result]
     payload["status"] = status
     emit(type: "clipboard", payload: payload)
   }
@@ -847,6 +796,7 @@ final class IOSBleBackgroundManager: NSObject, FlutterStreamHandler, EngineHost,
         prefs.set(peripheralIds, forKey: peripheralIdsKey)
       }
       emitDartEvent(event)
+      clipboardShare.replay(peerId, announce: false)
       schedulePeersEvent()
       emitStatus()
     case .disconnected:

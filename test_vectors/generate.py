@@ -141,9 +141,9 @@ vectors = {
         "ack": envelope(0x02, 0, 0, struct.pack("<I", 41) + bytes([1])).hex(),
         "caps": envelope(0x03, 0, 9, caps_body).hex(),
         "unpair": envelope(0x04, 0x01, 10, b"").hex(),
-        # /clipboard (10절): a GET_TEXT request, and an OK reply carrying the text.
-        "clipboardRequest": data_envelope(12, 0x01, "/clipboard", 0, bytes([0])).hex(),
-        "clipboardReply": data_envelope(13, 0x02, "/clipboard", 12, bytes([0]) + "복사한 텍스트".encode()).hex(),
+        # /clipboard (10절): a PUSH_TEXT request accepted for copying after activation.
+        "clipboardPush": data_envelope(12, 0x01, "/clipboard", 0, bytes([1]) + "복사한 텍스트".encode()).hex(),
+        "clipboardDeferred": envelope(0x02, 0, 0, struct.pack("<I", 12) + bytes([7])).hex(),
         # /file (10절): OFFER (u64 size, u8-prefixed name and mime), ACCEPTED, a CHUNK
         # (u32 transferId, u64 offset, data), and CANCEL; the transferId is the
         # OFFER's msgId.
